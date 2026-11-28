@@ -9,6 +9,7 @@ struct EditorView: View {
   @State private var monitor: Any?
   @State private var loadedCatalog: (provider: Provider, models: [ModelChoice])?
   @State private var deleting = false
+  @State private var choosingIcon = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private enum Field { case name, prompt }
@@ -17,6 +18,24 @@ struct EditorView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 7) {
+          fieldLabel("Icon")
+          Button { choosingIcon.toggle() } label: {
+            HStack(spacing: 5) {
+              ActionIcon(action: draft, size: 26)
+              Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+            }
+            .frame(width: 58, height: 41)
+            .background(fieldBackground(active: choosingIcon))
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain).buttonPointer()
+          .accessibilityLabel("Change icon").help("Change icon")
+          .popover(isPresented: $choosingIcon, arrowEdge: .bottom) {
+            ActionIconPicker(action: $draft)
+          }
+        }
         VStack(alignment: .leading, spacing: 7) {
           fieldLabel("Name")
           TextField("Action name", text: Binding(

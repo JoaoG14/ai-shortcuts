@@ -7,16 +7,17 @@ extension Font {
 }
 struct ActionIcon: View {
   var action: TextAction
+  var size: CGFloat = 34
   var body: some View {
     Group {
       if action.icon == "textformat.abc" {
-        Text(verbatim: "Abc").font(.rounded(13, .bold))
+        Text(verbatim: "Abc").font(.rounded(size * 0.38, .bold))
       } else {
-        Image(systemName: action.icon).font(.system(size: 16, weight: .semibold))
+        Image(systemName: action.icon).font(.system(size: size * 0.47, weight: .semibold))
       }
     }
     .foregroundStyle(.white)
-    .frame(width: 34, height: 34).background(action.color, in: Circle())
+    .frame(width: size, height: size).background(action.color, in: Circle())
     .accessibilityHidden(true)
   }
 }

@@ -181,64 +181,60 @@ private final class DittoWindow: NSWindow {
 
   private func run(_ selected: TextAction) {
     closePanel()
-    do {
-      let selection = try Selection.capture()
-      guard let provider = selected.provider(default: settings.provider) else {
-        throw DittoError("Choose an AI account in Settings.")
-      }
-      guard settings.configured.contains(provider) || settings.provider == provider else {
-        throw DittoError("Reconnect \(provider.rawValue) in Settings to run this action.")
-      }
-      if selected.result == .session {
-        request = Task {
-          do {
-            try Task.checkCancellation()
-            try await provider.openSession(action: selected, selection: selection.text, in: settings.terminal.availableOrDefault)
-            if !Task.isCancelled { indicator?.show(.done("Session opened")) }
-          } catch {
-            if !Task.isCancelled { errorPanel(error.localizedDescription) }
-          }
+    guard let sourceApp = NSWorkspace.shared.frontmostApplication else {
+      errorPanel("Bring the app with your selection to the front.")
+      return
+    }
+    request = Task {
+      do {
+        let selection = try await Selection.capture(from: sourceApp)
+        try Task.checkCancellation()
+        guard let provider = selected.provider(default: settings.provider) else {
+          throw DittoError("Choose an AI account in Settings.")
         }
-        return
-      }
-      guard let source = SourceWindow.frontmost(in: selection.pid) else {
-        throw DittoError("Bring the window with your selected text to the front and try again.")
-      }
-      sourceWindow = source
-      target = selection
-      indicator?.show(.working(selected.name))
-      present(
-        LoadingPill(title: selected.name == "Polish" ? "Polishing" : selected.name),
-        size: NSSize(width: selected.name == "Polish" ? 110 : 170, height: 32))
-      request = Task {
+        guard settings.configured.contains(provider) || settings.provider == provider else {
+          throw DittoError("Reconnect \(provider.rawValue) in Settings to run this action.")
+        }
+        if selected.result == .session {
+          try await provider.openSession(action: selected, selection: selection.text, in: settings.terminal.availableOrDefault)
+          if !Task.isCancelled { indicator?.show(.done("Session opened")) }
+          return
+        }
+        guard let source = SourceWindow.frontmost(in: selection.pid) else {
+          throw DittoError("Bring the window with your selected text to the front and try again.")
+        }
+        sourceWindow = source
+        target = selection
+        indicator?.show(.working(selected.name))
+        present(
+          LoadingPill(title: selected.name == "Polish" ? "Polishing" : selected.name),
+          size: NSSize(width: selected.name == "Polish" ? 110 : 170, height: 32))
+        let result = try await provider.generate(
+          instruction: selected.prompt, selection: selection.text,
+          options: selected.generation[provider] ?? .init())
+        try Task.checkCancellation()
+        var replaced = false
         do {
-          let result = try await provider.generate(
-            instruction: selected.prompt, selection: selection.text,
-            options: selected.generation[provider] ?? .init())
-          try Task.checkCancellation()
-          var replaced = false
-          do {
-            if selected.result == .replace && selection.canReplace {
-              guard currentSource(for: selection) != nil else {
-                throw DittoError("The original window is no longer focused.")
-              }
-              replaced = try await selection.replaceIfEditable(with: result)
+          if selected.result == .replace && selection.canReplace {
+            guard currentSource(for: selection) != nil else {
+              throw DittoError("The original window is no longer focused.")
             }
-            if !replaced {
-              try copyResult(result, previewFor: selected)
-            }
-          } catch {
-            if Task.isCancelled { return }
-            errorPanel(error.localizedDescription, result: result, action: selected)
-            return
+            replaced = try await selection.replaceIfEditable(with: result)
           }
-          closePanel()
-          indicator?.show(.done(replaced ? "Text replaced" : "Result copied"))
+          if !replaced {
+            try copyResult(result, previewFor: selected)
+          }
         } catch {
-          if !Task.isCancelled { errorPanel(error.localizedDescription) }
+          if Task.isCancelled { return }
+          errorPanel(error.localizedDescription, result: result, action: selected)
+          return
         }
+        closePanel()
+        indicator?.show(.done(replaced ? "Text replaced" : "Result copied"))
+      } catch {
+        if !Task.isCancelled { errorPanel(error.localizedDescription) }
       }
-    } catch { errorPanel(error.localizedDescription) }
+    }
   }
 
   private func closePanel() {

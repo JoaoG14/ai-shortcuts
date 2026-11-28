@@ -79,6 +79,26 @@ extension String {
   var nonBlank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }
 
+enum ActionTint: Int, CaseIterable {
+  // These raw values are stored in actions.v1.
+  case blue = 0, green = 1, purple = 2, orange = 3, pink = 4, red = 5, yellow = 6, teal = 7
+
+  static let pickerOrder: [Self] = [.red, .orange, .yellow, .green, .teal, .blue, .purple, .pink]
+
+  var color: Color {
+    switch self {
+    case .blue: .blue
+    case .green: .green
+    case .purple: .purple
+    case .orange: .orange
+    case .pink: .pink
+    case .red: .red
+    case .yellow: .yellow
+    case .teal: .teal
+    }
+  }
+}
+
 struct TextAction: Identifiable, Codable, Equatable {
   var id = UUID()
   var name: String
@@ -102,8 +122,8 @@ struct TextAction: Identifiable, Codable, Equatable {
 
   var generation: [Provider: GenerationOptions] = [:]
   static var blank: Self { Self(name: "", prompt: nil, icon: "sparkles", tint: 0, shortcut: nil) }
-  static let colors: [Color] = [.blue, .green, .purple, .orange, .pink]
-  var color: Color { Self.colors.indices.contains(tint) ? Self.colors[tint] : .blue }
+  var actionTint: ActionTint { ActionTint(rawValue: tint) ?? .blue }
+  var color: Color { actionTint.color }
   static let translateToEnglish = Self(
     name: "Translate to English",
     prompt: "Translate the selected text into English. Preserve its meaning, tone, and formatting. Leave text that is already in English unchanged.",

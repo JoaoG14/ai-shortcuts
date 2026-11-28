@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 struct Selection {
   let element: AXUIElement
@@ -55,21 +56,74 @@ struct Selection {
     return nil
   }
 
-  static func capture() throws -> Self {
+  @MainActor static func capture(from app: NSRunningApplication) async throws -> Self {
     guard AXIsProcessTrusted() else {
       throw DittoError("Allow AI Shortcuts in System Settings → Privacy & Security → Accessibility.")
     }
-    guard let app = NSWorkspace.shared.frontmostApplication,
-      let focus = attribute(
-        AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute),
-      CFGetTypeID(focus) == AXUIElementGetTypeID()
-    else { throw DittoError("Select text in another app first.") }
-    let focused = focus as! AXUIElement
-    guard attribute(focused, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
-      let (item, text) = selectedText(in: focused)
-    else {
-      throw DittoError("Select some text in the document or field first.")
+    let pid = app.processIdentifier
+    let application = AXUIElementCreateApplication(pid)
+    let focus = elementAttribute(application, attribute: kAXFocusedUIElementAttribute)
+    guard !IsSecureEventInputEnabled(),
+      focus.flatMap({ attribute($0, kAXSubroleAttribute) as? String }) != kAXSecureTextFieldSubrole
+    else { throw DittoError("Select text outside the password field.") }
+    if let focus, let selection = accessibilitySelection(in: focus, pid: pid) { return selection }
+
+    let window = elementAttribute(application, attribute: kAXFocusedWindowAttribute)
+    let anchor = NSEvent.mouseLocation
+    let text = try await copySelectedText(from: app)
+    return Self(element: focus ?? application, pid: pid, window: window, text: text,
+      canReplace: false, range: nil, anchor: anchor)
+  }
+
+  // Some browsers and canvas editors only expose their selection through Copy.
+  @MainActor private static var copying = false
+  @MainActor private static func copySelectedText(from app: NSRunningApplication) async throws -> String {
+    while copying { try await Task.sleep(for: .milliseconds(20)) }
+    try Task.checkCancellation()
+    guard app.isActive, !IsSecureEventInputEnabled() else { throw DittoError("Select text and try again.") }
+    copying = true
+    defer { copying = false }
+    let board = NSPasteboard.general
+    let original = board.changeCount
+    let previous = try (board.pasteboardItems ?? []).map { item in
+      let snapshot = NSPasteboardItem()
+      for type in item.types {
+        guard let data = item.data(forType: type), snapshot.setData(data, forType: type) else {
+          throw DittoError("Couldn’t preserve the clipboard to read this selection.")
+        }
+      }
+      return snapshot
     }
+    guard board.changeCount == original, app.isActive,
+      let down = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true),
+      let up = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: false)
+    else { throw DittoError("Select text and try again.") }
+    for event in [down, up] {
+      event.flags = .maskCommand
+      event.postToPid(app.processIdentifier)
+    }
+    // Finish restoring the clipboard even when another shortcut cancels this request.
+    for _ in 0..<40 {
+      await withCheckedContinuation { continuation in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { continuation.resume() }
+      }
+      let change = board.changeCount
+      guard change != original else { continue }
+      guard app.isActive else { break }
+      if let owner = board.string(forType: .init("org.nspasteboard.source")),
+        owner != app.bundleIdentifier { break }
+      let text = board.string(forType: .string)
+      guard board.changeCount == change else { break }
+      board.clearContents()
+      if !previous.isEmpty { board.writeObjects(previous) }
+      if let text, !text.isEmpty { return text }
+      break
+    }
+    throw DittoError("This app didn’t copy any selected text.")
+  }
+
+  private static func accessibilitySelection(in focus: AXUIElement, pid: pid_t) -> Self? {
+    guard let (item, text) = selectedText(in: focus) else { return nil }
     var range: CFRange?
     var anchor = NSEvent.mouseLocation
     if let raw = attribute(item, kAXSelectedTextRangeAttribute),
@@ -90,17 +144,19 @@ struct Selection {
         }
       }
     }
-    let focusedWindow = elementAttribute(AXUIElementCreateApplication(app.processIdentifier),
+    let focusedWindow = elementAttribute(AXUIElementCreateApplication(pid),
       attribute: kAXFocusedWindowAttribute)
     var writable = DarwinBoolean(false)
     let canReplace = range != nil && AXUIElementIsAttributeSettable(item,
       kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
-    return Self(element: item, pid: app.processIdentifier, window: focusedWindow, text: text,
+    return Self(element: item, pid: pid, window: focusedWindow, text: text,
       canReplace: canReplace, range: range, anchor: anchor)
   }
   func replaceIfEditable(with result: String) async throws -> Bool {
     guard canReplace else { return false }
-    guard let current = try? Self.capture(), pid == current.pid, CFEqual(element, current.element),
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      let focus = Self.elementAttribute(AXUIElementCreateApplication(pid), attribute: kAXFocusedUIElementAttribute),
+      let current = Self.accessibilitySelection(in: focus, pid: pid), CFEqual(element, current.element),
       text == current.text,
       let range, let now = current.range, range.location == now.location, range.length == now.length
     else {
