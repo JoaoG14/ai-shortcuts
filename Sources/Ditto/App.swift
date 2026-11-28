@@ -39,6 +39,7 @@ private final class DittoWindow: NSWindow {
   private var item: NSStatusItem!
   private(set) var indicator: MenuBarIndicator?
   private var panel: NSPanel?
+  private lazy var resultWindow = ResultWindow()
   private var sourceWindow: SourceWindow?
   private var panelTimer: Timer?
   private var panelSize = NSSize.zero
@@ -182,14 +183,29 @@ private final class DittoWindow: NSWindow {
     closePanel()
     do {
       let selection = try Selection.capture()
+      guard let provider = selected.provider(default: settings.provider) else {
+        throw DittoError("Choose an AI account in Settings.")
+      }
+      guard settings.configured.contains(provider) || settings.provider == provider else {
+        throw DittoError("Reconnect \(provider.rawValue) in Settings to run this action.")
+      }
+      if selected.result == .session {
+        request = Task {
+          do {
+            try Task.checkCancellation()
+            try await provider.openSession(action: selected, selection: selection.text, in: settings.terminal.availableOrDefault)
+            if !Task.isCancelled { indicator?.show(.done("Session opened")) }
+          } catch {
+            if !Task.isCancelled { errorPanel(error.localizedDescription) }
+          }
+        }
+        return
+      }
       guard let source = SourceWindow.frontmost(in: selection.pid) else {
         throw DittoError("Bring the window with your selected text to the front and try again.")
       }
       sourceWindow = source
       target = selection
-      guard let provider = settings.provider else {
-        throw DittoError("Choose an AI account in Settings.")
-      }
       indicator?.show(.working(selected.name))
       present(
         LoadingPill(title: selected.name == "Polish" ? "Polishing" : selected.name),
@@ -200,21 +216,24 @@ private final class DittoWindow: NSWindow {
             instruction: selected.prompt, selection: selection.text,
             options: selected.generation[provider] ?? .init())
           try Task.checkCancellation()
+          var replaced = false
           do {
-            if selected.replacesText {
+            if selected.result == .replace && selection.canReplace {
               guard currentSource(for: selection) != nil else {
                 throw DittoError("The original window is no longer focused.")
               }
-              try selection.replace(with: result)
-            } else {
-              try copyResult(result)
+              replaced = try await selection.replaceIfEditable(with: result)
+            }
+            if !replaced {
+              try copyResult(result, previewFor: selected)
             }
           } catch {
-            errorPanel(error.localizedDescription, result: result)
+            if Task.isCancelled { return }
+            errorPanel(error.localizedDescription, result: result, action: selected)
             return
           }
           closePanel()
-          indicator?.show(.done(selected.replacesText ? "Text replaced" : "Result copied"))
+          indicator?.show(.done(replaced ? "Text replaced" : "Result copied"))
         } catch {
           if !Task.isCancelled { errorPanel(error.localizedDescription) }
         }
@@ -293,7 +312,7 @@ private final class DittoWindow: NSWindow {
       panel.order(.above, relativeTo: current.number)
     }
   }
-  private func errorPanel(_ message: String, result: String? = nil) {
+  private func errorPanel(_ message: String, result: String? = nil, action: TextAction? = nil) {
     indicator?.show(.failed(message))
     present(
       VStack(alignment: .leading, spacing: 14) {
@@ -302,10 +321,10 @@ private final class DittoWindow: NSWindow {
           if let result {
             Button("Copy result") {
               do {
-                try self.copyResult(result)
+                try self.copyResult(result, previewFor: action)
                 self.closePanel()
                 self.indicator?.show(.done("Result copied"))
-              } catch { self.errorPanel(error.localizedDescription, result: result) }
+              } catch { self.errorPanel(error.localizedDescription, result: result, action: action) }
             }.buttonPointer()
           } else {
             Button("Open AI Shortcuts") {
@@ -320,10 +339,13 @@ private final class DittoWindow: NSWindow {
       }.padding(18).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16)),
       size: NSSize(width: 340, height: 126))
   }
-  private func copyResult(_ result: String) throws {
+  private func copyResult(_ result: String, previewFor action: TextAction?) throws {
     NSPasteboard.general.clearContents()
     guard NSPasteboard.general.setString(result, forType: .string) else {
       throw DittoError("Couldn’t copy the result to the clipboard.")
+    }
+    if let action, action.showCopiedResult {
+      resultWindow.show(result, title: action.name, near: target?.anchor)
     }
   }
 }

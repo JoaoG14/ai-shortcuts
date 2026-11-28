@@ -81,6 +81,7 @@ struct RootView: View {
   @State private var draft = TextAction.blank
   @State private var editing = false
   @State private var editorMessage = ""
+  @State private var installedTerminals: [SessionTerminal] = []
   @State private var actionFadeHeight: CGFloat = 0
   @State private var connection: Provider?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -219,8 +220,7 @@ struct RootView: View {
       Spacer()
       if !app.showingSettings {
         let enabled = !editing || (!app.recording
-          && !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          && !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          && draft.name.nonBlank != nil)
         Button(action: performHeaderAction) {
           ZStack {
             if editing {
@@ -253,6 +253,7 @@ struct RootView: View {
       editorMessage = "Another action uses this shortcut."
       return
     }
+    draft.prompt = draft.prompt?.nonBlank
     if let index = settings.actions.firstIndex(where: { $0.id == draft.id }) {
       settings.actions[index] = draft
     } else {
@@ -274,7 +275,7 @@ struct RootView: View {
               } label: {
                 HStack(spacing: 13) {
                   ActionIcon(action: action)
-                  Text(action.name).font(.rounded(16))
+                  Text(action.displayName(default: settings.provider)).font(.rounded(16))
                   Spacer()
                   HStack(spacing: 21) {
                     if let shortcut = action.shortcut { ShortcutKeycaps(shortcut: shortcut) }
@@ -291,6 +292,17 @@ struct RootView: View {
               Text("AI accounts").font(.rounded(15)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader).padding(.bottom, 4)
               providerRows
+              ActionSelector(title: "Terminal app", choices: installedTerminals.map(\.rawValue),
+                selection: Binding(get: { installedTerminals.contains(settings.terminal) ? settings.terminal.rawValue : SessionTerminal.terminal.rawValue }, set: { value in
+                  if let terminal = SessionTerminal(rawValue: value) { settings.terminal = terminal }
+                }), includesDefault: false) {
+                  Image(systemName: "terminal").frame(width: 22)
+                }
+                .onAppear { installedTerminals = SessionTerminal.installed }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                  installedTerminals = SessionTerminal.installed
+                }
+                .padding(.top, 20)
               Text("Permissions").font(.rounded(15)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader).padding(.top, 24)
               Button {
@@ -501,7 +513,7 @@ struct ConnectionView: View {
             attempt += 1
           }.primaryButton()
         case .waitingForGemini:
-          Text("Finish signing in in Terminal, then return to AI Shortcuts.").foregroundStyle(.secondary)
+          Text("Finish signing in with \(settings.terminal.availableOrDefault.rawValue), then return to AI Shortcuts.").foregroundStyle(.secondary)
         }
         if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
         if phase == .signIn || phase == .waitingForGemini {
@@ -542,7 +554,7 @@ struct ConnectionView: View {
       if provider == .gemini {
         phase = .waitingForGemini
         retryOnReturn = true
-        try provider.openGeminiSignIn(using: executable)
+        try await provider.openGeminiSignIn(using: executable, in: settings.terminal.availableOrDefault)
       } else {
         phase = .signingIn
         try await provider.signIn(using: executable)

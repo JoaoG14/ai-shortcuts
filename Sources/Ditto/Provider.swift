@@ -13,23 +13,6 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
   case grok = "Grok"
   var id: Self { self }
   var tool: String { self == .chatGPT ? "codex" : rawValue.lowercased() }
-  var suggestedModels: [String] {
-    switch self {
-    case .chatGPT: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol"]
-    case .claude: ["sonnet", "opus", "haiku"]
-    case .gemini: ["gemini-3-pro-preview", "gemini-3-flash-preview"]
-    case .grok: ["grok-build"]
-    }
-  }
-
-  var efforts: [ReasoningEffort] {
-    switch self {
-    case .chatGPT: [.low, .medium, .high, .xhigh]
-    case .claude, .grok: ReasoningEffort.allCases
-    case .gemini: []
-    }
-  }
-
   var installURL: URL {
     URL(
       string: [
@@ -100,7 +83,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
   }
 
   // Gemini starts sign-in from its interactive terminal menu.
-  @MainActor func openGeminiSignIn(using executable: URL) throws {
+  @MainActor func openGeminiSignIn(using executable: URL, in terminal: SessionTerminal) async throws {
     func quote(_ value: String) -> String {
       "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -112,25 +95,57 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       + quote(executable.path) + "\n"
     try body.write(to: script, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-    guard NSWorkspace.shared.open(script) else {
-      throw DittoError("Open Terminal and run \(tool) to sign in.")
+    do {
+      try await terminal.open(script)
+    } catch {
+      try? FileManager.default.removeItem(at: script)
+      throw error
     }
   }
 
+  func modelArguments(for options: GenerationOptions, in dir: URL) throws -> [String] {
+    var modelArguments: [String] = []
+    let model = options.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !model.isEmpty { modelArguments.append("--model=" + model) }
+    if let effort = options.effort, !effort.isEmpty {
+      switch self {
+      case .chatGPT: modelArguments += ["-c", "model_reasoning_effort=" + effort]
+      case .claude, .grok: modelArguments += ["--effort", effort]
+      case .gemini:
+        if Self.geminiChoice(model).efforts.contains(effort) {
+          // Gemini 2.5 accepts token budgets. Newer models take named thinking levels.
+          let thinking: [String: Any]
+          if model.hasPrefix("gemini-2.5-") {
+            thinking = ["thinkingBudget": ["low": 1024, "medium": 8192, "high": 24576][effort]!]
+          } else {
+            thinking = ["thinkingLevel": effort.uppercased()]
+          }
+          let override: [String: Any] = ["match": ["model": model], "modelConfig": [
+            "generateContentConfig": ["thinkingConfig": thinking]]]
+          let folder = dir.appendingPathComponent(".gemini")
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+          try JSONSerialization.data(withJSONObject: ["modelConfigs": ["overrides": [override]]])
+            .write(to: folder.appendingPathComponent("settings.json"))
+        }
+      }
+    }
+
+    return modelArguments
+  }
+
   func generate(
-    instruction: String, selection: String, options: GenerationOptions = .init(),
+    instruction: String?, selection: String, options: GenerationOptions = .init(),
     using command: URL? = nil
   ) async throws -> String {
     guard let executable = command ?? executable else {
       throw DittoError("Install \(tool) and sign in through Settings.")
     }
+    let prompt = instruction?.nonBlank
+    let request = prompt.map { "Editing instruction: \($0)\n\nSelected passage:\n\(selection)" } ?? selection
     let input = """
       You are AI Shortcuts, a text editor. Return only the requested text without commentary.
       Work only from the supplied passage. Do not use tools, browse, or perform external actions.
-      Editing instruction: \(instruction)
-
-      Selected passage:
-      \(selection)
+      \(request)
       """
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Ditto-\(UUID())")
     try FileManager.default.createDirectory(
@@ -160,16 +175,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     process.standardInput = stdin
     process.standardOutput = stdout
     process.standardError = stderr
-    var modelArguments: [String] = []
-    let model = options.model.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !model.isEmpty { modelArguments.append("--model=" + model) }
-    if let effort = options.effort, efforts.contains(effort) {
-      switch self {
-      case .chatGPT: modelArguments += ["-c", "model_reasoning_effort=" + effort.rawValue]
-      case .claude, .grok: modelArguments += ["--effort", effort.rawValue]
-      case .gemini: break
-      }
-    }
+    let modelArguments = try modelArguments(for: options, in: dir)
 
     switch self {
     case .chatGPT:
@@ -189,7 +195,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         to: policy, atomically: true, encoding: .utf8)
       process.arguments = [
         "--policy", policy.path, "--extensions", "none", "--output-format", "text", "-p",
-        "Edit the supplied passage.",
+        prompt == nil ? "Respond to the supplied text." : "Edit the supplied passage.",
       ] + modelArguments
     case .grok:
       process.arguments = [
@@ -209,7 +215,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     return reply
   }
 
-  private func run(_ process: Process, timeout: Duration) async throws {
+  func run(_ process: Process, timeout: Duration) async throws {
     try Task.checkCancellation()
     try process.run()
     let deadline = ContinuousClock.now + timeout

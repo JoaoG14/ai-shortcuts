@@ -7,6 +7,7 @@ struct EditorView: View {
   @Binding var message: String
   let onClose: () -> Void
   @State private var monitor: Any?
+  @State private var loadedCatalog: (provider: Provider, models: [ModelChoice])?
   @State private var deleting = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -18,7 +19,8 @@ struct EditorView: View {
       HStack(spacing: 16) {
         VStack(alignment: .leading, spacing: 7) {
           fieldLabel("Name")
-          TextField("Action name", text: $draft.name)
+          TextField("Action name", text: Binding(
+            get: { draft.displayName(default: settings.provider) }, set: { draft.name = $0 }))
             .textFieldStyle(.plain).font(.system(size: 14)).focused($focusedField, equals: .name)
             .padding(.horizontal, 12).frame(height: 41)
             .background(fieldBackground(active: focusedField == .name))
@@ -30,20 +32,32 @@ struct EditorView: View {
       }
 
       VStack(alignment: .leading, spacing: 7) {
-        fieldLabel("Prompt")
-        TextEditor(text: $draft.prompt).font(.system(size: 14))
-          .focused($focusedField, equals: .prompt).accessibilityLabel("Prompt")
+        fieldLabel("Prompt (optional)")
+        TextEditor(text: Binding(get: { draft.prompt ?? "" }, set: { draft.prompt = $0 })).font(.system(size: 14))
+          .focused($focusedField, equals: .prompt).accessibilityLabel("Prompt (optional)")
           .scrollIndicators(.never).scrollContentBackground(.hidden).padding(9)
           .background(fieldBackground(active: focusedField == .prompt))
       }
 
-      if let provider = settings.provider {
+      resultSelector
+
+      HStack(alignment: .bottom, spacing: 14) {
+        let provider = draft.provider(default: settings.provider)
+        ActionSelector(title: "Provider",
+          choices: Provider.allCases.filter { settings.configured.contains($0) || $0 == settings.provider }.map(\.sessionName),
+          selection: Binding(
+            get: { draft.preferredProvider?.sessionName ?? "" },
+            set: { name in draft.preferredProvider = Provider.allCases.first { $0.sessionName == name } }
+          ), defaultLabel: settings.provider.map { "Default (\($0.rawValue))" } ?? "Default") {
+            if let provider {
+              ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
+            }
+          }
+          .frame(width: 204)
         generationFields(for: provider)
       }
 
       HStack(spacing: 10) {
-        Toggle("Replace selected text", isOn: $draft.replacesText).toggleStyle(.checkbox).buttonPointer()
-        Spacer()
         if isExisting {
           Button("Delete action", role: .destructive) { deleting = true }
             .buttonStyle(.plain).buttonPointer().foregroundStyle(.red)
@@ -54,6 +68,7 @@ struct EditorView: View {
               }
             }
         }
+        Spacer()
       }.frame(minHeight: 32)
       if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
     }
@@ -64,27 +79,74 @@ struct EditorView: View {
     .onDisappear { stop() }
   }
 
-  private func generationFields(for provider: Provider) -> some View {
-    let options = Binding(
-      get: { draft.generation[provider] ?? .init() },
-      set: { draft.generation[provider] = $0 }
-    )
-    return HStack(alignment: .bottom, spacing: 16) {
-      ActionSelector(title: "Model", choices: provider.suggestedModels, selection: options.model,
-        allowsCustomValue: true) {
-        ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
-      }
-      if !provider.efforts.isEmpty {
-        ActionSelector(title: "Effort", choices: provider.efforts.map(\.label), selection: Binding(
-          get: { options.effort.wrappedValue?.label ?? "" },
-          set: { value in options.effort.wrappedValue = provider.efforts.first { $0.label == value } }
-        )) {
-          Image(systemName: "gauge.with.dots.needle.50percent")
-            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.orange)
-            .frame(width: 26, height: 26).background(.orange.opacity(0.13), in: Circle())
+  private var resultSelector: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      fieldLabel("Result")
+      HStack(spacing: 0) {
+        ForEach(ActionResult.allCases, id: \.self) { result in
+          let selected = draft.result == result
+          Button {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { draft.result = result }
+          } label: {
+            Label(result.label, systemImage: result.symbol)
+              .font(.rounded(13, selected ? .bold : .semibold))
+              .foregroundStyle(selected ? Color.primary : .secondary)
+              .frame(maxWidth: .infinity).frame(height: 31)
+              .background {
+                if selected {
+                  RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
+                    .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+                }
+              }
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain).buttonPointer()
+          .accessibilityAddTraits(selected ? .isSelected : [])
         }
-        .frame(width: 215)
       }
+      .padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
+      if draft.result == .copy {
+        Toggle("Open result in a window", isOn: $draft.showCopiedResult)
+          .toggleStyle(.checkbox).font(.rounded(13)).buttonPointer()
+          .padding(.top, 3)
+      }
+    }
+  }
+
+  private func generationFields(for provider: Provider?) -> some View {
+    let options = Binding(
+      get: { provider.flatMap { draft.generation[$0] } ?? .init() },
+      set: { value in if let provider { draft.generation[provider] = value } }
+    )
+    let catalog = loadedCatalog.flatMap { $0.provider == provider ? $0.models : nil } ?? provider?.fallbackModels ?? []
+    func efforts(for model: String) -> [String] {
+      if let choice = catalog.first(where: { $0.id == model }) { return choice.efforts }
+      return model.isEmpty && provider != .gemini ? catalog.first?.efforts ?? [] : []
+    }
+    let levels = efforts(for: options.wrappedValue.model)
+    func effortLabel(_ id: String) -> String { id == "xhigh" ? "Extra high" : id.capitalized }
+    return HStack(alignment: .bottom, spacing: 16) {
+      ActionSelector(title: "Model", choices: catalog.map(\.id).filter { !$0.isEmpty }, selection: Binding(
+        get: { options.wrappedValue.model },
+        set: { model in
+          var next = options.wrappedValue
+          next.model = model
+          if let effort = next.effort, !efforts(for: model).contains(effort) { next.effort = nil }
+          options.wrappedValue = next
+        }),
+        allowsCustomValue: true) { EmptyView() }
+        .disabled(provider == nil)
+      ActionSelector(title: "Effort", choices: levels.map(effortLabel), selection: Binding(
+        get: { options.effort.wrappedValue.map(effortLabel) ?? "" },
+        set: { value in options.effort.wrappedValue = levels.first { effortLabel($0) == value } }
+      )) { EmptyView() }
+        .frame(width: 125)
+        .disabled(levels.isEmpty)
+    }
+    .task(id: provider) {
+      guard let provider else { return }
+      let models = await provider.loadModels()
+      if !Task.isCancelled && !models.isEmpty { loadedCatalog = (provider, models) }
     }
   }
 

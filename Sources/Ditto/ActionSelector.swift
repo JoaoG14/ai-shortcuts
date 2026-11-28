@@ -4,6 +4,9 @@ struct ActionSelector<Icon: View>: View {
   let title: String
   let choices: [String]
   @Binding var selection: String
+  var defaultLabel = "Default"
+  var includesDefault = true
+  private var options: [String] { includesDefault ? [""] + choices : choices }
   var allowsCustomValue = false
   @ViewBuilder var icon: () -> Icon
   @State private var open = false
@@ -19,7 +22,7 @@ struct ActionSelector<Icon: View>: View {
       } label: {
         HStack(spacing: 9) {
           icon().accessibilityHidden(true)
-          Text(selection.isEmpty ? "Default" : selection)
+          Text(selection.isEmpty ? defaultLabel : selection)
             .lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 2)
           Image(systemName: "chevron.down")
@@ -33,23 +36,29 @@ struct ActionSelector<Icon: View>: View {
         .contentShape(shape)
       }
       .buttonStyle(.plain).buttonPointer().onHover { hovered = $0 }
-      .accessibilityLabel(title).accessibilityValue(selection.isEmpty ? "Default" : selection)
+      .accessibilityLabel(title).accessibilityValue(selection.isEmpty ? defaultLabel : selection)
       .popover(isPresented: $open, arrowEdge: .bottom) {
         VStack(spacing: 2) {
-          ForEach([""] + choices, id: \.self) { value in
-            Button { select(value) } label: {
-              HStack {
-                Text(value.isEmpty ? "Default" : value)
-                Spacer()
-                if selection == value {
-                  Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+          ScrollView {
+            VStack(spacing: 2) {
+              ForEach(options, id: \.self) { value in
+                Button { select(value) } label: {
+                  HStack {
+                    Text(value.isEmpty ? defaultLabel : value)
+                    Spacer()
+                    if selection == value {
+                      Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                    }
+                  }
+                  .padding(.horizontal, 10).frame(height: 29).contentShape(Rectangle())
                 }
+                .buttonStyle(OptionRowStyle(selected: selection == value)).buttonPointer()
+                .accessibilityAddTraits(selection == value ? .isSelected : [])
               }
-              .padding(.horizontal, 10).frame(height: 29).contentShape(Rectangle())
             }
-            .buttonStyle(OptionRowStyle(selected: selection == value)).buttonPointer()
-            .accessibilityAddTraits(selection == value ? .isSelected : [])
           }
+          .frame(height: min(CGFloat(options.count) * 31 - 2, 246))
+          .padding(.trailing, options.count <= 8 ? 7 : 0)
           if allowsCustomValue {
             HStack {
               TextField("Custom model ID", text: $customValue)
@@ -63,10 +72,11 @@ struct ActionSelector<Icon: View>: View {
             .padding(.horizontal, 9).frame(height: 32)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .padding(.top, 4)
+            .padding(.trailing, 7)
           }
         }
         .font(.rounded(13, .semibold))
-        .padding(7).frame(width: allowsCustomValue ? 232 : 170)
+        .padding([.vertical, .leading], 7).frame(width: allowsCustomValue ? 232 : 170)
       }
     }
   }

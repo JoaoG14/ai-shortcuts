@@ -6,6 +6,7 @@ struct Selection {
   let pid: pid_t
   let window: AXUIElement?
   let text: String
+  let canReplace: Bool
   let range: CFRange?
   let anchor: NSPoint
 
@@ -16,7 +17,7 @@ struct Selection {
     }
     return value
   }
-  private static func windowElement(_ item: AXUIElement, attribute key: String) -> AXUIElement? {
+  private static func elementAttribute(_ item: AXUIElement, attribute key: String) -> AXUIElement? {
     guard let value = attribute(item, key), CFGetTypeID(value) == AXUIElementGetTypeID()
     else { return nil }
     return (value as! AXUIElement)
@@ -24,9 +25,34 @@ struct Selection {
 
   var isSourceWindowFocused: Bool {
     guard let window else { return true }
-    guard let focused = Self.windowElement(AXUIElementCreateApplication(pid),
+    guard let focused = Self.elementAttribute(AXUIElementCreateApplication(pid),
       attribute: kAXFocusedWindowAttribute) else { return false }
     return CFEqual(window, focused)
+  }
+
+  private static func selectedText(in focus: AXUIElement) -> (AXUIElement, String)? {
+    if let text = attribute(focus, kAXSelectedTextAttribute) as? String, !text.isEmpty {
+      return (focus, text)
+    }
+    // WebKit exposes document selections as text markers on the enclosing web area.
+    var ancestor: AXUIElement? = focus
+    for _ in 0..<32 {
+      guard let element = ancestor else { break }
+      let role = attribute(element, kAXRoleAttribute) as? String
+      if role == "AXWebArea" {
+        if let text = attribute(element, kAXSelectedTextAttribute) as? String, !text.isEmpty {
+          return (element, text)
+        }
+        var value: CFTypeRef?
+        guard let marker = attribute(element, "AXSelectedTextMarkerRange"),
+          AXUIElementCopyParameterizedAttributeValue(element, "AXStringForTextMarkerRange" as CFString,
+            marker, &value) == .success, let text = value as? String, !text.isEmpty else { return nil }
+        return (element, text)
+      }
+      if role == kAXWindowRole || role == kAXApplicationRole { break }
+      ancestor = elementAttribute(element, attribute: kAXParentAttribute)
+    }
+    return nil
   }
 
   static func capture() throws -> Self {
@@ -38,11 +64,11 @@ struct Selection {
         AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute),
       CFGetTypeID(focus) == AXUIElementGetTypeID()
     else { throw DittoError("Select text in another app first.") }
-    let item = focus as! AXUIElement
-    guard attribute(item, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
-      let text = attribute(item, kAXSelectedTextAttribute) as? String, !text.isEmpty
+    let focused = focus as! AXUIElement
+    guard attribute(focused, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
+      let (item, text) = selectedText(in: focused)
     else {
-      throw DittoError("Select some text in an accessible text field first.")
+      throw DittoError("Select some text in the document or field first.")
     }
     var range: CFRange?
     var anchor = NSEvent.mouseLocation
@@ -64,21 +90,32 @@ struct Selection {
         }
       }
     }
-    let focusedWindow = windowElement(AXUIElementCreateApplication(app.processIdentifier),
+    let focusedWindow = elementAttribute(AXUIElementCreateApplication(app.processIdentifier),
       attribute: kAXFocusedWindowAttribute)
-    return Self(element: item, pid: app.processIdentifier, window: focusedWindow, text: text, range: range, anchor: anchor)
+    var writable = DarwinBoolean(false)
+    let canReplace = range != nil && AXUIElementIsAttributeSettable(item,
+      kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
+    return Self(element: item, pid: app.processIdentifier, window: focusedWindow, text: text,
+      canReplace: canReplace, range: range, anchor: anchor)
   }
-  func replace(with result: String) throws {
+  func replaceIfEditable(with result: String) async throws -> Bool {
+    guard canReplace else { return false }
     guard let current = try? Self.capture(), pid == current.pid, CFEqual(element, current.element),
       text == current.text,
       let range, let now = current.range, range.location == now.location, range.length == now.length
     else {
       throw DittoError("The original selection is no longer available.")
     }
-    guard
-      AXUIElementSetAttributeValue(
-        element, kAXSelectedTextAttribute as CFString, result as CFString) == .success
-    else {
+    guard current.canReplace else { return false }
+    switch AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, result as CFString) {
+    case .success:
+      // Some web views accept the write but leave the original selection untouched.
+      guard result != text, Self.attribute(element, kAXSelectedTextAttribute) as? String == text
+      else { return true }
+      try await Task.sleep(for: .milliseconds(100))
+      return Self.attribute(element, kAXSelectedTextAttribute) as? String != text
+    case .attributeUnsupported, .notImplemented: return false
+    default:
       throw DittoError("This app couldn’t replace the selected text.")
     }
   }

@@ -39,25 +39,148 @@ final class DittoTests: XCTestCase {
   }
   func testActionsRoundTripAndShortcutIdentity() throws {
     var actions = TextAction.defaults
-    actions[0].generation[.chatGPT] = GenerationOptions(model: "gpt-6.2-sol", effort: .low)
-    actions[1].generation[.claude] = GenerationOptions(model: "sonnet", effort: .high)
+    actions[0].generation[.chatGPT] = GenerationOptions(model: "gpt-6.2-sol", effort: "low")
+    actions[0].showCopiedResult = true
+    actions[1].result = .session
+    actions[1].preferredProvider = .claude
+    XCTAssertEqual(actions[1].provider(default: .chatGPT), .claude)
+    for result in ActionResult.allCases {
+      actions[0].result = result
+      actions[0].preferredProvider = nil
+      XCTAssertEqual(actions[0].provider(default: .chatGPT), .chatGPT)
+      actions[0].preferredProvider = .grok
+      XCTAssertEqual(actions[0].provider(default: .chatGPT), .grok)
+    }
+    actions[1].generation[.claude] = GenerationOptions(model: "sonnet", effort: "high")
     XCTAssertEqual(
       actions, try JSONDecoder().decode([TextAction].self, from: JSONEncoder().encode(actions)))
     XCTAssertEqual(BindingKey.chord(1, "S"), BindingKey.chord(1, "s"))
   }
 
+  func testLegacyProviderOnlyAppliesToSavedSessions() throws {
+    let encoded = try JSONEncoder().encode(TextAction.blank)
+    var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    legacy["sessionProvider"] = Provider.claude.rawValue
+    for result in ActionResult.allCases {
+      legacy["result"] = result.rawValue
+      let action = try JSONDecoder().decode(TextAction.self, from: JSONSerialization.data(withJSONObject: legacy))
+      XCTAssertEqual(action.provider(default: .chatGPT), result == .session ? .claude : .chatGPT)
+    }
+  }
+
   func testLegacyReplacementPreference() throws {
     var action = TextAction.defaults[0]
     var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String: Any])
-    legacy.removeValue(forKey: "replacesText")
+    legacy.removeValue(forKey: "result")
     legacy.removeValue(forKey: "generation")
+    legacy.removeValue(forKey: "showCopiedResult")
     for (output, replacesText) in [("Replace text", true), ("Todoist task", false)] {
       legacy["output"] = output
-      action.replacesText = replacesText
+      action.result = replacesText ? .replace : .copy
       let data = try JSONSerialization.data(withJSONObject: legacy)
       XCTAssertEqual(try JSONDecoder().decode(TextAction.self, from: data), action)
+      var previousVersion = legacy
+      previousVersion["replacesText"] = replacesText
+      previousVersion.removeValue(forKey: "output")
+      let previousData = try JSONSerialization.data(withJSONObject: previousVersion)
+      XCTAssertEqual(try JSONDecoder().decode(TextAction.self, from: previousData), action)
       XCTAssertEqual(try JSONDecoder().decode(TextAction.self, from: JSONEncoder().encode(action)), action)
     }
+  }
+
+  func testTranslationIsAddedOnceAndPreservesAnExistingShortcut() throws {
+    let suite = UUID().uuidString
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    XCTAssertEqual(Settings(preferences: preferences).actions.first { $0.name == "Translate to English" }?.shortcut, .chord(17, "T"))
+    preferences.removePersistentDomain(forName: suite)
+
+    preferences.set(true, forKey: "addedOpenSession")
+    var custom = TextAction.blank
+    custom.name = "My action"
+    custom.shortcut = .chord(17, "T")
+    preferences.set(try JSONEncoder().encode([custom]), forKey: "actions.v1")
+
+    let settings = Settings(preferences: preferences)
+    XCTAssertEqual(settings.actions.first, custom)
+    XCTAssertEqual(settings.actions.map(\.name), ["My action", "Translate to English"])
+    XCTAssertNil(settings.actions.last?.shortcut)
+    XCTAssertEqual(Settings(preferences: preferences).actions, settings.actions)
+
+    settings.actions.removeLast()
+    XCTAssertEqual(Settings(preferences: preferences).actions, [custom])
+  }
+
+  func testDefaultSessionFollowsProviderAndPreservesCustomActions() throws {
+    let suite = UUID().uuidString
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    var custom = TextAction.blank
+    custom.name = "Open in Codex"
+    custom.result = .session
+    custom.preferredProvider = .chatGPT
+    custom.shortcut = .chord(31, "O")
+    preferences.set(try JSONEncoder().encode([custom]), forKey: "actions.v1")
+    let settings = Settings(preferences: preferences)
+    var action = try XCTUnwrap(settings.actions.last)
+    XCTAssertEqual(action.id, TextAction.openSession.id)
+    XCTAssertEqual(action.result, .session)
+    XCTAssertNil(action.shortcut)
+    XCTAssertNil(action.prompt)
+    XCTAssertEqual(action.displayName(default: nil), "Open session")
+    for provider in Provider.allCases {
+      settings.provider = provider
+      XCTAssertEqual(action.provider(default: settings.provider), provider)
+      XCTAssertEqual(action.displayName(default: settings.provider), "Open in " + provider.sessionName)
+    }
+    action.name = "Ask a question"
+    XCTAssertEqual(action.displayName(default: .chatGPT), action.name)
+    XCTAssertEqual(settings.actions.first, custom)
+    XCTAssertEqual(Settings(preferences: preferences).actions, settings.actions)
+    settings.actions.removeLast()
+    XCTAssertEqual(Settings(preferences: preferences).actions, settings.actions)
+  }
+
+  func testOptionalPromptAcceptsMissingNullAndLegacyValues() throws {
+    let encoded = try JSONEncoder().encode(TextAction.blank)
+    var data = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    XCTAssertNil(data["prompt"])
+    for value: Any in [NSNull(), "", "  \n", "  Keep this formatting.\n"] {
+      data["prompt"] = value
+      let action = try JSONDecoder().decode(TextAction.self, from: JSONSerialization.data(withJSONObject: data))
+      XCTAssertEqual(action.prompt, (value as? String)?.nonBlank)
+    }
+  }
+
+  func testSessionLauncherPassesSelectionAsOneLiteralArgument() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Session ' " + UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tool = dir.appendingPathComponent("fixture")
+    try """
+    #!/bin/sh
+    printf '%s\\0' "$@" > received
+    """.write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    let selection = "one 'quoted' line, \"two\"\n$(printf nope)\n"
+    for provider in Provider.allCases {
+      let launcher = try provider.prepareSession(in: dir, executable: tool, instruction: "Explain",
+        selection: selection, options: .init(model: "demo"))
+      let process = Process()
+      process.executableURL = launcher
+      try process.run()
+      process.waitUntilExit()
+      XCTAssertEqual(process.terminationStatus, 0)
+      let args = try String(contentsOf: dir.appendingPathComponent("received"), encoding: .utf8)
+        .split(separator: "\0").map(String.init)
+      XCTAssertEqual(args, ["--model=demo", provider == .gemini ? "--prompt-interactive" : "--",
+        "Explain\n\nSelected passage:\n" + selection])
+      XCTAssertFalse(FileManager.default.fileExists(atPath: launcher.path))
+      XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".initial-message").path))
+    }
+    _ = try Provider.chatGPT.prepareSession(in: dir, executable: tool, instruction: nil,
+      selection: selection, options: .init())
+    XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent(".initial-message"), encoding: .utf8), selection)
   }
 
   func testConnectUsesAccountStatusAndPropagatesFailedSignIn() async throws {
@@ -85,6 +208,21 @@ final class DittoTests: XCTestCase {
     } catch is DittoError {}
   }
 
+  func testGeminiEffortUsesTheSelectedModelConfiguration() async throws {
+    let tool = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: tool) }
+    try "#!/bin/sh\ncat .gemini/settings.json\n".write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    for model in ["gemini-3-pro-preview", "gemini-2.5-pro"] {
+      let reply = try await Provider.gemini.generate(instruction: "test", selection: "test",
+        options: GenerationOptions(model: model, effort: "high"), using: tool)
+      XCTAssertTrue(reply.contains(model))
+      XCTAssertTrue(reply.contains(model.hasPrefix("gemini-2.5") ? "24576" : "HIGH"))
+    }
+    XCTAssertEqual(Provider.geminiChoice("gemini-3-pro-preview").efforts, ["low", "high"])
+    XCTAssertTrue(Provider.geminiChoice("auto").efforts.isEmpty)
+  }
+
   func testProviderProcessReceivesLiteralTextAndCleansUp() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -105,12 +243,16 @@ final class DittoTests: XCTestCase {
     for provider in Provider.allCases {
       let result = try await provider.generate(instruction: "polish", selection: input, using: tool)
       XCTAssertTrue(result.hasSuffix(input))
+      let withoutPrompt = try await provider.generate(instruction: nil, selection: input, using: tool)
+      XCTAssertTrue(withoutPrompt.hasSuffix(input))
+      XCTAssertFalse(withoutPrompt.contains("Editing instruction:"))
+      XCTAssertFalse(withoutPrompt.contains("Selected passage:"))
       let argumentsFile = dir.appendingPathComponent("arguments")
       let defaults = try String(contentsOf: argumentsFile, encoding: .utf8)
       XCTAssertFalse(defaults.contains("--model"))
       XCTAssertFalse(defaults.contains("effort"))
 
-      let options = GenerationOptions(model: " custom-model ", effort: .high)
+      let options = GenerationOptions(model: " custom-model ", effort: "high")
       _ = try await provider.generate(
         instruction: "polish", selection: input, options: options, using: tool)
       let arguments = try String(contentsOf: argumentsFile, encoding: .utf8)

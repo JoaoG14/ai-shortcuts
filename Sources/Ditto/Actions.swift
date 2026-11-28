@@ -52,27 +52,67 @@ struct ControlTaps {
 
 struct GenerationOptions: Codable, Equatable {
   var model = ""
-  var effort: ReasoningEffort?
+  var effort: String?
 }
 
-enum ReasoningEffort: String, CaseIterable, Codable {
-  case low, medium, high, xhigh, max
+enum ActionResult: String, CaseIterable, Codable {
+  case replace, copy, session
 
-  var label: String { self == .xhigh ? "Extra high" : rawValue.capitalized }
+  var label: String {
+    switch self {
+    case .replace: "Replace text"
+    case .copy: "Copy result"
+    case .session: "Open session"
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .replace: "arrow.left.arrow.right"
+    case .copy: "doc.on.doc"
+    case .session: "terminal"
+    }
+  }
+}
+
+extension String {
+  var nonBlank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }
 
 struct TextAction: Identifiable, Codable, Equatable {
   var id = UUID()
   var name: String
-  var prompt: String
+  var prompt: String?
   var icon: String
   var tint: Int
   var shortcut: BindingKey?
-  var replacesText = true
+  var result: ActionResult = .replace
+  var showCopiedResult = false
+  var preferredProvider: Provider?
+
+  func provider(default defaultProvider: Provider?) -> Provider? {
+    preferredProvider ?? defaultProvider
+  }
+
+  func displayName(default defaultProvider: Provider?) -> String {
+    guard id == Self.openSession.id, result == .session, name == Self.openSession.name,
+      let provider = provider(default: defaultProvider) else { return name }
+    return "Open in \(provider.sessionName)"
+  }
+
   var generation: [Provider: GenerationOptions] = [:]
-  static var blank: Self { Self(name: "", prompt: "", icon: "sparkles", tint: 0, shortcut: nil) }
+  static var blank: Self { Self(name: "", prompt: nil, icon: "sparkles", tint: 0, shortcut: nil) }
   static let colors: [Color] = [.blue, .green, .purple, .orange, .pink]
   var color: Color { Self.colors.indices.contains(tint) ? Self.colors[tint] : .blue }
+  static let translateToEnglish = Self(
+    name: "Translate to English",
+    prompt: "Translate the selected text into English. Preserve its meaning, tone, and formatting. Leave text that is already in English unchanged.",
+    icon: "globe", tint: 0, shortcut: .chord(17, "T"))
+
+  static let openSession = Self(
+    id: UUID(uuidString: "DEC80FC0-34BD-48B1-BD19-B0C8AB35ED41")!,
+    name: "Open session", icon: "terminal", tint: 2, shortcut: .chord(31, "O"), result: .session)
+
   static let defaults: [Self] = [
     .init(
       name: "Polish", prompt: "Polish the writing. Keep the author's language, meaning and voice.",
@@ -92,6 +132,7 @@ struct TextAction: Identifiable, Codable, Equatable {
       name: "Take action",
       prompt: "Carry out the writing task described in the selection. Return a useful draft.",
       icon: "bolt.fill", tint: 4, shortcut: .chord(0, "A")),
+    translateToEnglish, openSession,
   ]
 }
 
@@ -100,46 +141,78 @@ extension TextAction {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     id = try values.decode(UUID.self, forKey: .id)
     name = try values.decode(String.self, forKey: .name)
-    prompt = try values.decode(String.self, forKey: .prompt)
+    prompt = try values.decodeIfPresent(String.self, forKey: .prompt)?.nonBlank
     icon = try values.decode(String.self, forKey: .icon)
     tint = try values.decode(Int.self, forKey: .tint)
     shortcut = try values.decodeIfPresent(BindingKey.self, forKey: .shortcut)
     generation = try values.decodeIfPresent([Provider: GenerationOptions].self, forKey: .generation) ?? [:]
-    if let preference = try values.decodeIfPresent(Bool.self, forKey: .replacesText) {
-      replacesText = preference
+    enum LegacyKey: String, CodingKey { case replacesText, output, sessionProvider }
+    let legacy = try decoder.container(keyedBy: LegacyKey.self)
+    if let saved = try values.decodeIfPresent(ActionResult.self, forKey: .result) {
+      result = saved
     } else {
-      enum LegacyKey: String, CodingKey { case output }
-      let legacy = try decoder.container(keyedBy: LegacyKey.self)
-      replacesText = try legacy.decodeIfPresent(String.self, forKey: .output) != "Todoist task"
+      let replace = try legacy.decodeIfPresent(Bool.self, forKey: .replacesText)
+        ?? (legacy.decodeIfPresent(String.self, forKey: .output) != "Todoist task")
+      result = replace ? .replace : .copy
+    }
+    showCopiedResult = try values.decodeIfPresent(Bool.self, forKey: .showCopiedResult) ?? false
+    preferredProvider = try values.decodeIfPresent(Provider.self, forKey: .preferredProvider)
+    if preferredProvider == nil && result == .session {
+      preferredProvider = try legacy.decodeIfPresent(Provider.self, forKey: .sessionProvider)
     }
   }
 }
 
 final class Settings: ObservableObject {
+  private let preferences: UserDefaults
+
   @Published var actions: [TextAction] {
     didSet {
       if let data = try? JSONEncoder().encode(actions) {
-        UserDefaults.standard.set(data, forKey: "actions.v1")
+        preferences.set(data, forKey: "actions.v1")
       }
     }
   }
+  @Published var terminal: SessionTerminal {
+    didSet { preferences.set(terminal.rawValue, forKey: "terminal") }
+  }
   @Published var provider: Provider? {
-    didSet { UserDefaults.standard.set(provider?.rawValue, forKey: "provider") }
+    didSet { preferences.set(provider?.rawValue, forKey: "provider") }
   }
   @Published var configured: Set<Provider> {
-    didSet { UserDefaults.standard.set(configured.map(\.rawValue), forKey: "configured") }
+    didSet { preferences.set(configured.map(\.rawValue), forKey: "configured") }
   }
   @Published var onboarded: Bool {
-    didSet { UserDefaults.standard.set(onboarded, forKey: "onboarded") }
+    didSet { preferences.set(onboarded, forKey: "onboarded") }
   }
-  init() {
-    actions =
-      UserDefaults.standard.data(forKey: "actions.v1").flatMap {
+  init(preferences: UserDefaults = .standard) {
+    self.preferences = preferences
+    terminal = preferences.string(forKey: "terminal").flatMap(SessionTerminal.init(rawValue:)) ?? .terminal
+    var savedActions =
+      preferences.data(forKey: "actions.v1").flatMap {
         try? JSONDecoder().decode([TextAction].self, from: $0)
       } ?? TextAction.defaults
-    provider = UserDefaults.standard.string(forKey: "provider").flatMap(Provider.init)
+    let additions = [(TextAction.translateToEnglish, "addedTranslateToEnglish"),
+                     (TextAction.openSession, "addedOpenSession")]
+    for (action, key) in additions where !preferences.bool(forKey: key) {
+      let alreadyAdded = savedActions.contains { existing in
+        existing.id == action.id || (action.id == TextAction.translateToEnglish.id
+          && existing.name.caseInsensitiveCompare(action.name) == .orderedSame)
+      }
+      if !alreadyAdded {
+        var addition = action
+        if savedActions.contains(where: { $0.shortcut == addition.shortcut }) { addition.shortcut = nil }
+        savedActions.append(addition)
+      }
+      if let data = try? JSONEncoder().encode(savedActions) {
+        preferences.set(data, forKey: "actions.v1")
+        preferences.set(true, forKey: key)
+      }
+    }
+    actions = savedActions
+    provider = preferences.string(forKey: "provider").flatMap(Provider.init)
     configured = Set(
-      (UserDefaults.standard.stringArray(forKey: "configured") ?? []).compactMap(Provider.init))
-    onboarded = UserDefaults.standard.bool(forKey: "onboarded")
+      (preferences.stringArray(forKey: "configured") ?? []).compactMap(Provider.init))
+    onboarded = preferences.bool(forKey: "onboarded")
   }
 }
