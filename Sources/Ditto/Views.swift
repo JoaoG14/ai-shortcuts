@@ -82,6 +82,7 @@ struct RootView: View {
   @State private var draft = TextAction.blank
   @State private var editing = false
   @State private var editorMessage = ""
+  @State private var saveConfirmation: String?
   @State private var installedTerminals: [SessionTerminal] = []
   @State private var actionFadeHeight: CGFloat = 0
   @State private var connection: Provider?
@@ -134,6 +135,26 @@ struct RootView: View {
       }
       .padding(.trailing, 24).frame(height: 59)
       .animation(pageAnimation, value: app.showingSettings || editing)
+      .overlay {
+        if let saveConfirmation {
+          Label(saveConfirmation, systemImage: "checkmark.circle.fill")
+            .font(.rounded(13, .semibold))
+            .padding(.horizontal, 13).padding(.vertical, 7)
+            .background(.regularMaterial, in: Capsule())
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+      }
+      .animation(pageAnimation, value: saveConfirmation)
+      .task(id: saveConfirmation) {
+        guard let saveConfirmation else { return }
+        AccessibilityNotification.Announcement(saveConfirmation).post()
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        self.saveConfirmation = nil
+      }
+      .onChange(of: editing || app.showingSettings) { _, leavingActions in
+        if leavingActions { saveConfirmation = nil }
+      }
       VStack(spacing: 0) {
         pageHeader
         ZStack {
@@ -257,8 +278,10 @@ struct RootView: View {
     draft.prompt = draft.prompt?.nonBlank
     if let index = settings.actions.firstIndex(where: { $0.id == draft.id }) {
       settings.actions[index] = draft
+      saveConfirmation = "Changes saved"
     } else {
       settings.actions.append(draft)
+      saveConfirmation = "Action created"
     }
     editing = false
   }
