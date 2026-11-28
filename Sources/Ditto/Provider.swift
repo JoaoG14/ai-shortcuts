@@ -13,6 +13,23 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
   case grok = "Grok"
   var id: Self { self }
   var tool: String { self == .chatGPT ? "codex" : rawValue.lowercased() }
+  var suggestedModels: [String] {
+    switch self {
+    case .chatGPT: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol"]
+    case .claude: ["sonnet", "opus", "haiku"]
+    case .gemini: ["gemini-3-pro-preview", "gemini-3-flash-preview"]
+    case .grok: ["grok-build"]
+    }
+  }
+
+  var efforts: [ReasoningEffort] {
+    switch self {
+    case .chatGPT: [.low, .medium, .high, .xhigh]
+    case .claude, .grok: ReasoningEffort.allCases
+    case .gemini: []
+    }
+  }
+
   var installURL: URL {
     URL(
       string: [
@@ -100,9 +117,10 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     }
   }
 
-  func generate(instruction: String, selection: String, using command: URL? = nil) async throws
-    -> String
-  {
+  func generate(
+    instruction: String, selection: String, options: GenerationOptions = .init(),
+    using command: URL? = nil
+  ) async throws -> String {
     guard let executable = command ?? executable else {
       throw DittoError("Install \(tool) and sign in through Settings.")
     }
@@ -142,18 +160,29 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     process.standardInput = stdin
     process.standardOutput = stdout
     process.standardError = stderr
+    var modelArguments: [String] = []
+    let model = options.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !model.isEmpty { modelArguments.append("--model=" + model) }
+    if let effort = options.effort, efforts.contains(effort) {
+      switch self {
+      case .chatGPT: modelArguments += ["-c", "model_reasoning_effort=" + effort.rawValue]
+      case .claude, .grok: modelArguments += ["--effort", effort.rawValue]
+      case .gemini: break
+      }
+    }
+
     switch self {
     case .chatGPT:
       process.arguments = [
         "-a", "never", "exec", "--ignore-user-config", "--disable", "shell_tool", "--disable",
         "unified_exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-o",
-        final.path, "-",
-      ]
+        final.path,
+      ] + modelArguments + ["-"]
     case .claude:
       process.arguments = [
         "-p", "--tools", "", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
         "--setting-sources", "", "--no-session-persistence", "--output-format", "text",
-      ]
+      ] + modelArguments
     case .gemini:
       let policy = dir.appendingPathComponent("policy.toml")
       try "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\n".write(
@@ -161,12 +190,12 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       process.arguments = [
         "--policy", policy.path, "--extensions", "none", "--output-format", "text", "-p",
         "Edit the supplied passage.",
-      ]
+      ] + modelArguments
     case .grok:
       process.arguments = [
         "--tools", "", "--deny", "MCPTool", "--no-subagents", "--disable-web-search", "--max-turns",
         "1", "--permission-mode", "dontAsk", "--prompt-file", source.path,
-      ]
+      ] + modelArguments
     }
     try await run(process, timeout: .seconds(120))
     guard process.terminationStatus == 0 else {

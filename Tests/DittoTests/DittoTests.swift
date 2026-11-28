@@ -38,7 +38,9 @@ final class DittoTests: XCTestCase {
     }
   }
   func testActionsRoundTripAndShortcutIdentity() throws {
-    let actions = TextAction.defaults
+    var actions = TextAction.defaults
+    actions[0].generation[.chatGPT] = GenerationOptions(model: "gpt-6.2-sol", effort: .low)
+    actions[1].generation[.claude] = GenerationOptions(model: "sonnet", effort: .high)
     XCTAssertEqual(
       actions, try JSONDecoder().decode([TextAction].self, from: JSONEncoder().encode(actions)))
     XCTAssertEqual(BindingKey.chord(1, "S"), BindingKey.chord(1, "s"))
@@ -48,6 +50,7 @@ final class DittoTests: XCTestCase {
     var action = TextAction.defaults[0]
     var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String: Any])
     legacy.removeValue(forKey: "replacesText")
+    legacy.removeValue(forKey: "generation")
     for (output, replacesText) in [("Replace text", true), ("Todoist task", false)] {
       legacy["output"] = output
       action.replacesText = replacesText
@@ -90,6 +93,7 @@ final class DittoTests: XCTestCase {
     try """
     #!/bin/sh
     pwd > "$(dirname "$0")/working"
+    printf '%s\\n' "$@" > "$(dirname "$0")/arguments"
     case "$*" in
       *--output-last-message*|*" -o "*) while [ "$1" != "-o" ]; do shift; done; cat > "$2" ;;
       *--prompt-file*) while [ "$1" != "--prompt-file" ]; do shift; done; cat "$2" ;;
@@ -101,6 +105,21 @@ final class DittoTests: XCTestCase {
     for provider in Provider.allCases {
       let result = try await provider.generate(instruction: "polish", selection: input, using: tool)
       XCTAssertTrue(result.hasSuffix(input))
+      let argumentsFile = dir.appendingPathComponent("arguments")
+      let defaults = try String(contentsOf: argumentsFile, encoding: .utf8)
+      XCTAssertFalse(defaults.contains("--model"))
+      XCTAssertFalse(defaults.contains("effort"))
+
+      let options = GenerationOptions(model: " custom-model ", effort: .high)
+      _ = try await provider.generate(
+        instruction: "polish", selection: input, options: options, using: tool)
+      let arguments = try String(contentsOf: argumentsFile, encoding: .utf8)
+      XCTAssertTrue(arguments.contains("--model=custom-model\n"))
+      switch provider {
+      case .chatGPT: XCTAssertTrue(arguments.contains("-c\nmodel_reasoning_effort=high\n"))
+      case .claude, .grok: XCTAssertTrue(arguments.contains("--effort\nhigh\n"))
+      case .gemini: XCTAssertFalse(arguments.contains("effort"))
+      }
       let work = try String(contentsOf: dir.appendingPathComponent("working"), encoding: .utf8)
         .trimmingCharacters(in: .whitespacesAndNewlines)
       XCTAssertFalse(FileManager.default.fileExists(atPath: work))

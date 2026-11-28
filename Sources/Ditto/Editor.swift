@@ -37,6 +37,10 @@ struct EditorView: View {
           .background(fieldBackground(active: focusedField == .prompt))
       }
 
+      if let provider = settings.provider {
+        generationFields(for: provider)
+      }
+
       HStack(spacing: 10) {
         Toggle("Replace selected text", isOn: $draft.replacesText).toggleStyle(.checkbox).buttonPointer()
         Spacer()
@@ -58,6 +62,30 @@ struct EditorView: View {
       if monitor != nil, (event.object as? NSWindow)?.delegate === app { stop() }
     }
     .onDisappear { stop() }
+  }
+
+  private func generationFields(for provider: Provider) -> some View {
+    let options = Binding(
+      get: { draft.generation[provider] ?? .init() },
+      set: { draft.generation[provider] = $0 }
+    )
+    return HStack(alignment: .bottom, spacing: 16) {
+      ActionSelector(title: "Model", choices: provider.suggestedModels, selection: options.model,
+        allowsCustomValue: true) {
+        ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
+      }
+      if !provider.efforts.isEmpty {
+        ActionSelector(title: "Effort", choices: provider.efforts.map(\.label), selection: Binding(
+          get: { options.effort.wrappedValue?.label ?? "" },
+          set: { value in options.effort.wrappedValue = provider.efforts.first { $0.label == value } }
+        )) {
+          Image(systemName: "gauge.with.dots.needle.50percent")
+            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.orange)
+            .frame(width: 26, height: 26).background(.orange.opacity(0.13), in: Circle())
+        }
+        .frame(width: 215)
+      }
+    }
   }
 
   private var shortcutRecorder: some View {

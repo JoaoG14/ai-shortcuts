@@ -80,7 +80,7 @@ private final class DittoWindow: NSWindow {
       withTitle: "Quit AI Shortcuts", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let root = RootView().environmentObject(self).environmentObject(settings)
     window = DittoWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 640, height: 533),
+      contentRect: NSRect(origin: .zero, size: RootView.windowSize),
       styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
       defer: false)
     window.delegate = self
@@ -96,7 +96,7 @@ private final class DittoWindow: NSWindow {
     let host = NSHostingView(rootView: root.ignoresSafeArea(.container, edges: .top))
     host.sizingOptions = []
     window.contentView = host
-    window.setContentSize(NSSize(width: 640, height: 533))
+    window.setContentSize(RootView.windowSize)
     window.center()
     listener.handle = { [weak self] e in self?.keyboard(e) ?? false }
     NSWorkspace.shared.notificationCenter.addObserver(
@@ -197,7 +197,8 @@ private final class DittoWindow: NSWindow {
       request = Task {
         do {
           let result = try await provider.generate(
-            instruction: selected.prompt, selection: selection.text)
+            instruction: selected.prompt, selection: selection.text,
+            options: selected.generation[provider] ?? .init())
           try Task.checkCancellation()
           do {
             if selected.replacesText {

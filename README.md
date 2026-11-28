@@ -23,7 +23,7 @@ open ".build/AI Shortcuts.app"
 
 ## Make it yours
 
-Click an action to edit its prompt or record a shortcut. Choose **New action** to add your own, like “Turn these notes into a checklist.” Uncheck **Replace selected text** to copy the result instead.
+Click an action to edit its prompt, record a shortcut, or choose its model and effort. Gemini uses the reasoning settings of the model or preset you select. Choose **New action** to add your own, like “Turn these notes into a checklist.” Uncheck **Replace selected text** to copy the result instead.
 
 Close the window with **⌘W** or **Close Window** in the Dock menu. Shortcuts keep working, and you can reopen the window from the menu bar.
 

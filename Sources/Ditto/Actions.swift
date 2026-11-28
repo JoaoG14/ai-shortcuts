@@ -50,6 +50,17 @@ struct ControlTaps {
   }
 }
 
+struct GenerationOptions: Codable, Equatable {
+  var model = ""
+  var effort: ReasoningEffort?
+}
+
+enum ReasoningEffort: String, CaseIterable, Codable {
+  case low, medium, high, xhigh, max
+
+  var label: String { self == .xhigh ? "Extra high" : rawValue.capitalized }
+}
+
 struct TextAction: Identifiable, Codable, Equatable {
   var id = UUID()
   var name: String
@@ -58,6 +69,7 @@ struct TextAction: Identifiable, Codable, Equatable {
   var tint: Int
   var shortcut: BindingKey?
   var replacesText = true
+  var generation: [Provider: GenerationOptions] = [:]
   static var blank: Self { Self(name: "", prompt: "", icon: "sparkles", tint: 0, shortcut: nil) }
   static let colors: [Color] = [.blue, .green, .purple, .orange, .pink]
   var color: Color { Self.colors.indices.contains(tint) ? Self.colors[tint] : .blue }
@@ -92,6 +104,7 @@ extension TextAction {
     icon = try values.decode(String.self, forKey: .icon)
     tint = try values.decode(Int.self, forKey: .tint)
     shortcut = try values.decodeIfPresent(BindingKey.self, forKey: .shortcut)
+    generation = try values.decodeIfPresent([Provider: GenerationOptions].self, forKey: .generation) ?? [:]
     if let preference = try values.decodeIfPresent(Bool.self, forKey: .replacesText) {
       replacesText = preference
     } else {

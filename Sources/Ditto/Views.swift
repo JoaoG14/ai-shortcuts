@@ -58,10 +58,11 @@ private struct PrimaryButton: ButtonStyle {
   var compact = false
 
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.font(.rounded(14, .bold))
+    let fill = scheme == .dark ? Color.white : Color.primary.opacity(0.92)
+    return configuration.label.font(.rounded(14, .bold))
       .padding(.horizontal, compact ? 15 : 19).frame(height: compact ? 32 : 36)
       .foregroundStyle(scheme == .dark ? Color.black : .white)
-      .background(Color.primary.opacity(configuration.isPressed ? 0.7 : 0.92), in: Capsule())
+      .background(fill.opacity(configuration.isPressed ? 0.76 : 1), in: Capsule())
       .contentShape(Capsule())
   }
 }
@@ -73,8 +74,10 @@ extension View {
 }
 
 struct RootView: View {
+  static let windowSize = CGSize(width: 640, height: 565)
   @EnvironmentObject var settings: Settings
   @EnvironmentObject var app: AppController
+  @Environment(\.colorScheme) private var scheme
   @State private var draft = TextAction.blank
   @State private var editing = false
   @State private var editorMessage = ""
@@ -98,7 +101,7 @@ struct RootView: View {
         onboarding.transition(.opacity)
       }
     }
-    .frame(width: 640, height: 533).background(Color(nsColor: .textBackgroundColor))
+    .frame(width: Self.windowSize.width, height: Self.windowSize.height).background(Color(nsColor: .textBackgroundColor))
     .animation(onboardingAnimation, value: settings.onboarded)
     .sheet(item: $connection) { provider in
       ConnectionView(provider: provider) { if !settings.onboarded { step = 2 } }
@@ -209,6 +212,7 @@ struct RootView: View {
     HStack {
       ZStack(alignment: .leading) {
         Text(pageTitle).font(.rounded(34, .heavy)).lineLimit(1)
+          .foregroundStyle(scheme == .dark ? Color.white : .primary)
           .accessibilityAddTraits(.isHeader).transition(.blurReplace).id(pageTitle)
       }
       .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: pageTitle)
