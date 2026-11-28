@@ -464,10 +464,10 @@ private struct AccessibilityStep: View {
     .contentTransition(.opacity)
     .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: requested)
     .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: app.accessibilityAllowed)
-    .task {
-      while !Task.isCancelled {
+    .task(id: requested && !app.accessibilityAllowed) {
+      while requested && !app.accessibilityAllowed && !Task.isCancelled {
         app.refreshAccessibility()
-        try? await Task.sleep(for: .seconds(1))
+        try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(200))
       }
     }
   }

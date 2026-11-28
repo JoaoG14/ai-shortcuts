@@ -217,14 +217,21 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
 
   func run(_ process: Process, timeout: Duration) async throws {
     try Task.checkCancellation()
+    let (exit, signal) = AsyncStream<Void>.makeStream()
+    process.terminationHandler = { _ in signal.finish() }
     try process.run()
-    let deadline = ContinuousClock.now + timeout
     do {
-      while process.isRunning {
-        guard ContinuousClock.now < deadline else {
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+          for await _ in exit {}
+          try Task.checkCancellation()
+        }
+        group.addTask {
+          try await Task.sleep(for: timeout)
           throw DittoError("\(rawValue) timed out. Try again.")
         }
-        try await Task.sleep(for: .milliseconds(90))
+        defer { group.cancelAll() }
+        try await group.next()
       }
     } catch {
       if process.isRunning { process.terminate() }

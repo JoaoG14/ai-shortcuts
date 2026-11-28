@@ -51,7 +51,17 @@ extension Provider {
     return ModelChoice(id, levels)
   }
 
-  func loadModels() async -> [ModelChoice] {
+  @MainActor private static var recentCatalogs: [Provider: (expires: ContinuousClock.Instant, models: [ModelChoice])] = [:]
+
+  @MainActor func loadModels() async -> [ModelChoice] {
+    if let cached = Self.recentCatalogs[self], cached.expires > .now { return cached.models }
+    let models = await readModels()
+    guard !models.isEmpty, !Task.isCancelled else { return fallbackModels }
+    Self.recentCatalogs[self] = (.now + .seconds(60), models)
+    return models
+  }
+
+  private func readModels() async -> [ModelChoice] {
     typealias Object = [String: Any]
     let home = FileManager.default.homeDirectoryForCurrentUser
     do {
@@ -102,8 +112,8 @@ extension Provider {
         let rows = try JSONSerialization.jsonObject(with: data) as? [Object] ?? []
         models = rows.compactMap { $0["modelId"] as? String }.map(Self.geminiChoice)
       }
-      return models.isEmpty ? fallbackModels : models
-    } catch { return fallbackModels }
+      return models
+    } catch { return [] }
   }
 
   private func catalogOutput(_ arguments: [String], input: String = "") async throws -> Data {
