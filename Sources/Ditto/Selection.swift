@@ -31,7 +31,7 @@ struct Selection {
 
   static func capture() throws -> Self {
     guard AXIsProcessTrusted() else {
-      throw DittoError("Allow Ditto in System Settings → Privacy & Security → Accessibility.")
+      throw DittoError("Allow AI Shortcuts in System Settings → Privacy & Security → Accessibility.")
     }
     guard let app = NSWorkspace.shared.frontmostApplication,
       let focus = attribute(

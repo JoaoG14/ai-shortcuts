@@ -88,7 +88,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
     let script = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "Ditto-login-\(UUID()).command")
+      "AI-Shortcuts-login-\(UUID()).command")
     let body =
       "#!/bin/sh\nrm -f -- \"$0\"\nexport PATH=" + quote(Self.searchPath)
       + "\ncd \"$TMPDIR\" || exit 1\nexec "
@@ -107,7 +107,7 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       throw DittoError("Install \(tool) and sign in through Settings.")
     }
     let input = """
-      You are Ditto, a text editor. Return only the requested text without commentary.
+      You are AI Shortcuts, a text editor. Return only the requested text without commentary.
       Work only from the supplied passage. Do not use tools, browse, or perform external actions.
       Editing instruction: \(instruction)
 

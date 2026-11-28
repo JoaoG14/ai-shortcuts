@@ -103,7 +103,7 @@ struct EditorView: View {
       }
     }
     .font(.rounded(13, .semibold)).padding(.horizontal, 10).frame(width: 215)
-    .background(shape.fill(listening ? Color.red.opacity(0.045) : .gray.opacity(0.045)))
+    .background(shape.fill(listening ? Color.red.opacity(0.045) : Color(nsColor: .quaternarySystemFill)))
     .overlay(shape.strokeBorder(listening ? Color.red.opacity(0.36) : .gray.opacity(0.22))
       .allowsHitTesting(false))
     .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: listening)
@@ -115,7 +115,7 @@ struct EditorView: View {
 
   private func fieldBackground(active: Bool) -> some View {
     let shape = RoundedRectangle(cornerRadius: 11)
-    return shape.fill(.gray.opacity(0.045))
+    return shape.fill(Color(nsColor: .quaternarySystemFill))
       .overlay(shape.strokeBorder(active ? Color.accentColor : .gray.opacity(0.22)))
   }
 

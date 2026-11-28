@@ -54,7 +54,7 @@ private final class DittoWindow: NSWindow {
     menu.addItem(application)
     application.submenu = NSMenu()
     application.submenu?.addItem(
-      withTitle: "Quit Ditto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: "Quit AI Shortcuts", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let edit = NSMenuItem()
     menu.addItem(edit)
     edit.submenu = NSMenu(title: "Edit")
@@ -69,16 +69,16 @@ private final class DittoWindow: NSWindow {
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     indicator = item.button.map(MenuBarIndicator.init(button:))
     item.menu = NSMenu()
-    item.menu?.addItem(withTitle: "Open Ditto", action: #selector(showWindow), keyEquivalent: "")
+    item.menu?.addItem(withTitle: "Open AI Shortcuts", action: #selector(showWindow), keyEquivalent: "")
       .target = self
     item.menu?.addItem(
-      withTitle: "Quit Ditto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: "Quit AI Shortcuts", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let root = RootView().environmentObject(self).environmentObject(settings)
     window = DittoWindow(
       contentRect: NSRect(x: 0, y: 0, width: 640, height: 533),
       styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
       defer: false)
-    window.title = "Ditto"
+    window.title = "AI Shortcuts"
     window.titleVisibility = .hidden
     // A transparent unified toolbar leaves room for the traffic lights beside the navigation controls.
     window.toolbarStyle = .unified
@@ -226,8 +226,7 @@ private final class DittoWindow: NSWindow {
     p.hidesOnDeactivate = false
     p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
     p.contentView = NSHostingView(
-      rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity).environment(
-        \.colorScheme, .light))
+      rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity))
     panel = p
     panelSize = size
     if target != nil {
@@ -290,7 +289,7 @@ private final class DittoWindow: NSWindow {
               } catch { self.errorPanel(error.localizedDescription, result: result) }
             }.buttonPointer()
           } else {
-            Button("Open Ditto") {
+            Button("Open AI Shortcuts") {
               self.closePanel()
               self.showingSettings = true
               self.showWindow()
@@ -299,7 +298,7 @@ private final class DittoWindow: NSWindow {
           Spacer()
           Button("Dismiss") { self.closePanel() }.buttonPointer()
         }
-      }.padding(18).background(.white, in: RoundedRectangle(cornerRadius: 16)),
+      }.padding(18).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16)),
       size: NSSize(width: 340, height: 126))
   }
   private func copyResult(_ result: String) throws {
@@ -328,7 +327,7 @@ struct LoadingPill: View {
       }
       Text(title).bold().font(.system(size: 13)).lineLimit(1)
     }.padding(.leading, 5).padding(.trailing, 11).frame(height: 31).background(
-      .white, in: Capsule()
-    ).overlay(Capsule().strokeBorder(.black.opacity(0.12)))
+      Color(nsColor: .textBackgroundColor), in: Capsule()
+    ).overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor)))
   }
 }

@@ -22,6 +22,7 @@ struct ActionIcon: View {
 }
 
 struct ShortcutKeycaps: View {
+  @Environment(\.colorScheme) private var scheme
   let shortcut: BindingKey
 
   private var keys: [String] {
@@ -33,36 +34,41 @@ struct ShortcutKeycaps: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 6)
+    let dark = scheme == .dark
+    let face = dark ? Color(white: 0.20) : Color(red: 0.98, green: 0.98, blue: 0.984)
+    let rim = dark ? Color(white: 0.30) : Color(red: 0.886, green: 0.890, blue: 0.902)
+    let edge = dark ? Color(white: 0.10) : Color(red: 0.843, green: 0.851, blue: 0.867)
     HStack(spacing: 4) {
       ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
         Text(verbatim: key)
           .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(Color(red: 0.40, green: 0.41, blue: 0.44))
+          .foregroundStyle(dark ? Color(white: 0.84) : Color(red: 0.40, green: 0.41, blue: 0.44))
           .padding(.horizontal, shortcut == .doubleControl ? 8 : 7)
           .frame(minWidth: 24).frame(height: 23)
-          .background(Color(red: 0.98, green: 0.98, blue: 0.984), in: shape)
-          .overlay(shape.strokeBorder(Color(red: 0.886, green: 0.890, blue: 0.902)))
+          .background(face, in: shape)
+          .overlay(shape.strokeBorder(rim))
           .padding(.bottom, 1)
-          .background(Color(red: 0.843, green: 0.851, blue: 0.867), in: shape)
+          .background(edge, in: shape)
       }
     }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel(keys.joined(separator: " "))
   }
 }
-struct DarkButton: ButtonStyle {
+private struct PrimaryButton: ButtonStyle {
+  @Environment(\.colorScheme) private var scheme
   var compact = false
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.font(.rounded(14, .bold))
       .padding(.horizontal, compact ? 15 : 19).frame(height: compact ? 32 : 36)
-      .foregroundStyle(.white).background(
-        .black.opacity(configuration.isPressed ? 0.7 : 0.92), in: Capsule())
+      .foregroundStyle(scheme == .dark ? Color.black : .white)
+      .background(Color.primary.opacity(configuration.isPressed ? 0.7 : 0.92), in: Capsule())
       .contentShape(Capsule())
   }
 }
 
 extension View {
-  fileprivate func darkButton(compact: Bool = false) -> some View {
-    buttonStyle(DarkButton(compact: compact)).buttonPointer()
+  fileprivate func primaryButton(compact: Bool = false) -> some View {
+    buttonStyle(PrimaryButton(compact: compact)).buttonPointer()
   }
 }
 
@@ -72,6 +78,7 @@ struct RootView: View {
   @State private var draft = TextAction.blank
   @State private var editing = false
   @State private var editorMessage = ""
+  @State private var actionFadeHeight: CGFloat = 0
   @State private var connection: Provider?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private var pageAnimation: Animation? { reduceMotion ? nil : .smooth(duration: 0.24) }
@@ -91,7 +98,7 @@ struct RootView: View {
         onboarding.transition(.opacity)
       }
     }
-    .frame(width: 640, height: 533).background(.white).preferredColorScheme(.light)
+    .frame(width: 640, height: 533).background(Color(nsColor: .textBackgroundColor))
     .animation(onboardingAnimation, value: settings.onboarded)
     .sheet(item: $connection) { provider in
       ConnectionView(provider: provider) { if !settings.onboarded { step = 2 } }
@@ -168,14 +175,14 @@ struct RootView: View {
           case 0:
             Spacer()
             WelcomeKeys().padding(.bottom, 47)
-            Text("Welcome to Ditto").font(.rounded(45, .heavy))
+            Text("Welcome to AI Shortcuts").font(.rounded(45, .heavy))
             Text("Polish selected text with a double-tap of left Control.").foregroundStyle(
               .secondary)
-            Button("Get started  →") { step = 1 }.darkButton().padding(.top, 27)
+            Button("Get started  →") { step = 1 }.primaryButton().padding(.top, 27)
             Spacer()
           case 1:
             Text("Connect your AI").font(.rounded(35, .heavy)).padding(.top, 20)
-            Text("Choose the account you want to use with Ditto.").foregroundStyle(.secondary)
+            Text("Choose the account you want to use with AI Shortcuts.").foregroundStyle(.secondary)
               .padding(.top, 4)
             VStack(spacing: 0) { providerRows }.frame(width: 410).padding(.top, 16)
             Button("Set up later") { step = 2 }.buttonStyle(.plain).buttonPointer().foregroundStyle(
@@ -219,7 +226,7 @@ struct RootView: View {
             }
           }
         }
-        .darkButton(compact: true)
+        .primaryButton(compact: true)
         .disabled(!enabled).opacity(enabled ? 1 : 0.45)
         .accessibilityLabel(editing ? "Save action" : "New action")
         .animation(pageAnimation, value: editing)
@@ -271,7 +278,7 @@ struct RootView: View {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                       .frame(width: 13)
                   }
-                }.frame(height: 70).contentShape(Rectangle())
+                }.padding(.trailing, 20).frame(height: 70).contentShape(Rectangle())
               }.buttonStyle(.plain).buttonPointer()
               if action.id != settings.actions.last?.id { Divider() }
             }
@@ -298,6 +305,23 @@ struct RootView: View {
               }.buttonStyle(.plain).buttonPointer()
             }.padding(.top, 8)
           }
+        }
+        .background { MinimalScrollbar().allowsHitTesting(false).accessibilityHidden(true) }
+        .onGeometryChange(for: CGFloat.self) { content in
+          guard !settingsOpen, let viewport = content.bounds(of: .scrollView) else { return 0 }
+          return min(44, max(0, content.size.height - viewport.maxY))
+        } action: { height in
+          if !settingsOpen { actionFadeHeight = height }
+        }
+      }
+      .overlay(alignment: .bottom) {
+        if !settingsOpen {
+          let background = Color(nsColor: .textBackgroundColor)
+          LinearGradient(colors: [background.opacity(0), background],
+            startPoint: .top, endPoint: .bottom)
+            .frame(height: actionFadeHeight)
+            .padding(.trailing, 16)
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
       }
       .id(settingsOpen)
@@ -375,11 +399,11 @@ private struct AccessibilityStep: View {
       Text(app.accessibilityAllowed ? "Accessibility is enabled" : "Allow Accessibility")
         .font(.rounded(32, .heavy))
       Text(app.accessibilityAllowed
-        ? "Ditto can now use your shortcuts in other apps."
-        : "Ditto needs access to read and replace the text you select.")
+        ? "AI Shortcuts can now use your shortcuts in other apps."
+        : "AI Shortcuts needs access to read and replace the text you select.")
         .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 355)
       if app.accessibilityAllowed {
-        Button("Continue", action: finish).darkButton()
+        Button("Continue", action: finish).primaryButton()
       } else {
         Button(requested ? "Open Accessibility Settings" : "Allow access") {
           if requested {
@@ -388,9 +412,9 @@ private struct AccessibilityStep: View {
             requested = true
             app.allowAccess()
           }
-        }.darkButton()
+        }.primaryButton()
         if requested {
-          Text("In System Settings, turn on Ditto under Accessibility.")
+          Text("In System Settings, turn on AI Shortcuts under Accessibility.")
             .font(.caption).foregroundStyle(.secondary)
         }
         Button("Set up later", action: finish).buttonStyle(.plain).buttonPointer().foregroundStyle(.secondary)
@@ -449,7 +473,7 @@ struct ConnectionView: View {
       ProviderMark(provider: provider)
       Text(provider.rawValue).font(.rounded(26))
       if settings.configured.contains(provider) {
-        Button("Remove from Ditto") {
+        Button("Remove from AI Shortcuts") {
           settings.configured.remove(provider)
           if settings.provider == provider {
             settings.provider = Provider.allCases.first(where: settings.configured.contains)
@@ -466,14 +490,14 @@ struct ConnectionView: View {
           Button("Get " + provider.tool) {
             retryOnReturn = NSWorkspace.shared.open(provider.installURL)
             if !retryOnReturn { error = "Couldn’t open the installation guide." }
-          }.darkButton()
+          }.primaryButton()
         case .signIn:
           Button("Sign in with " + provider.rawValue) {
             phase = .signingIn
             attempt += 1
-          }.darkButton()
+          }.primaryButton()
         case .waitingForGemini:
-          Text("Finish signing in in Terminal, then return to Ditto.").foregroundStyle(.secondary)
+          Text("Finish signing in in Terminal, then return to AI Shortcuts.").foregroundStyle(.secondary)
         }
         if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
         if phase == .signIn || phase == .waitingForGemini {
@@ -588,7 +612,7 @@ struct PracticeView: View {
         }
       }
       .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 100)
-      .background(.gray.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
+      .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: 18))
       ZStack {
         if busy {
           LoadingPill(title: "Polishing")
@@ -601,7 +625,7 @@ struct PracticeView: View {
         Button("Skip", action: finish).buttonStyle(.plain)
           .foregroundStyle(.secondary).buttonPointer()
       } else {
-        Button("Open Actions", action: finish).darkButton()
+        Button("Open Actions", action: finish).primaryButton()
       }
     }.padding(.horizontal, 60).padding(.top, 23).frame(maxHeight: .infinity, alignment: .top)
       .contentTransition(.opacity)
@@ -632,8 +656,15 @@ struct PracticeView: View {
 }
 
 private struct PracticeShortcutHint: View {
+  @Environment(\.colorScheme) private var scheme
+
   var body: some View {
     let key = RoundedRectangle(cornerRadius: 15)
+    let dark = scheme == .dark
+    let top = dark ? Color(red: 0.23, green: 0.31, blue: 0.38) : .white
+    let bottom = dark ? Color(red: 0.15, green: 0.21, blue: 0.27) : Color(red: 0.93, green: 0.96, blue: 0.99)
+    let rim = dark ? Color(red: 0.32, green: 0.42, blue: 0.51) : Color(red: 0.78, green: 0.86, blue: 0.92)
+    let edge = dark ? Color(red: 0.11, green: 0.15, blue: 0.20) : Color(red: 0.76, green: 0.83, blue: 0.89)
     HStack(spacing: 13) {
       VStack(alignment: .leading, spacing: 0) {
         Image(systemName: "control").resizable().fontWeight(.semibold)
@@ -641,16 +672,16 @@ private struct PracticeShortcutHint: View {
         Spacer()
         Text("control").font(.rounded(14, .semibold))
       }
-      .foregroundStyle(Color(red: 0.22, green: 0.41, blue: 0.52))
+      .foregroundStyle(dark ? Color(red: 0.78, green: 0.88, blue: 0.97) : Color(red: 0.22, green: 0.41, blue: 0.52))
       .padding(13).frame(width: 96, height: 74, alignment: .leading)
-      .background(LinearGradient(colors: [.white, Color(red: 0.93, green: 0.96, blue: 0.99)],
+      .background(LinearGradient(colors: [top, bottom],
         startPoint: .topLeading, endPoint: .bottomTrailing), in: key)
-      .overlay(key.strokeBorder(Color(red: 0.78, green: 0.86, blue: 0.92)))
+      .overlay(key.strokeBorder(rim))
       .padding(.bottom, 7)
-      .background(Color(red: 0.76, green: 0.83, blue: 0.89), in: key)
+      .background(edge, in: key)
       .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
       Text(verbatim: "×2").font(.rounded(20, .semibold))
-        .foregroundStyle(Color(red: 0.39, green: 0.45, blue: 0.49))
+        .foregroundStyle(.secondary)
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Double-tap left Control")
@@ -667,6 +698,7 @@ private struct PracticeSentence: NSViewRepresentable {
     let view = NSTextView()
     view.string = text
     view.font = .systemFont(ofSize: 24, weight: .medium)
+    view.textColor = .labelColor
     view.alignment = .center
     view.isEditable = false
     view.isSelectable = true

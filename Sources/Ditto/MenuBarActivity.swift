@@ -42,9 +42,9 @@ private final class MenuBarSpinner: NSProgressIndicator {
     switch activity {
     case .idle:
       symbol = "sparkle"
-      label = "Ditto"
+      label = "AI Shortcuts"
     case .working(let name):
-      label = "Ditto is running \(name)"
+      label = "AI Shortcuts is running \(name)"
       if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         symbol = "hourglass"
       } else {
@@ -54,10 +54,10 @@ private final class MenuBarSpinner: NSProgressIndicator {
     case .done(let message):
       completionSound?.play()
       symbol = "checkmark.circle.fill"
-      label = "Ditto: \(message)"
+      label = "AI Shortcuts: \(message)"
     case .failed(let message):
       symbol = "exclamationmark.triangle.fill"
-      label = "Ditto: \(message)"
+      label = "AI Shortcuts: \(message)"
     }
     button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
     button.toolTip = label
