@@ -30,7 +30,7 @@ private final class DittoWindow: NSWindow {
   }
 }
 
-@MainActor final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
+@MainActor final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
   let settings = Settings()
   private let listener = KeyListener()
   private var taps = ControlTaps()
@@ -65,6 +65,11 @@ private final class DittoWindow: NSWindow {
       edit.submenu?.addItem(
         withTitle: title, action: NSSelectorFromString(selector), keyEquivalent: key)
     }
+    let windowMenu = NSMenu(title: "Window")
+    windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    let windowItem = NSMenuItem()
+    menu.addItem(windowItem)
+    windowItem.submenu = windowMenu
     NSApp.mainMenu = menu
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     indicator = item.button.map(MenuBarIndicator.init(button:))
@@ -78,6 +83,7 @@ private final class DittoWindow: NSWindow {
       contentRect: NSRect(x: 0, y: 0, width: 640, height: 533),
       styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
       defer: false)
+    window.delegate = self
     window.title = "AI Shortcuts"
     window.titleVisibility = .hidden
     // A transparent unified toolbar leaves room for the traffic lights beside the navigation controls.
@@ -115,7 +121,19 @@ private final class DittoWindow: NSWindow {
     showWindow()
     return true
   }
+  func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    let menu = NSMenu()
+    menu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "").target = window
+    return menu
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    NSApp.setActivationPolicy(.accessory)
+  }
+
   @objc func showWindow() {
+    if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    if window?.isMiniaturized == true { window?.deminiaturize(nil) }
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
   }

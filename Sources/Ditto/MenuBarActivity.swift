@@ -11,6 +11,12 @@ private final class MenuBarSpinner: NSProgressIndicator {
 
 @MainActor final class MenuBarIndicator {
   private let button: NSStatusBarButton
+  private let idleIcon: NSImage? = {
+    let url = Bundle.module.url(forResource: "ArrowLoop", withExtension: "svg", subdirectory: "Marks")
+    let image = url.flatMap(NSImage.init(contentsOf:))
+    image?.isTemplate = true
+    return image
+  }()
   private let spinner = MenuBarSpinner()
   private let completionSound = NSSound(named: "Tink")
   private var reset: Task<Void, Never>?
@@ -37,29 +43,29 @@ private final class MenuBarSpinner: NSProgressIndicator {
     reset?.cancel()
     reset = nil
     spinner.stopAnimation(nil)
-    let symbol: String?
+    let image: NSImage?
     let label: String
     switch activity {
     case .idle:
-      symbol = "sparkle"
+      image = idleIcon
       label = "AI Shortcuts"
     case .working(let name):
       label = "AI Shortcuts is running \(name)"
       if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        symbol = "hourglass"
+        image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: nil)
       } else {
-        symbol = nil
+        image = nil
         spinner.startAnimation(nil)
       }
     case .done(let message):
       completionSound?.play()
-      symbol = "checkmark.circle.fill"
+      image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
       label = "AI Shortcuts: \(message)"
     case .failed(let message):
-      symbol = "exclamationmark.triangle.fill"
+      image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
       label = "AI Shortcuts: \(message)"
     }
-    button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+    button.image = image
     button.toolTip = label
     button.setAccessibilityLabel(label)
     switch activity {

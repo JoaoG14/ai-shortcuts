@@ -54,6 +54,9 @@ struct EditorView: View {
       if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
     }
     .padding(.bottom, 24)
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+      if monitor != nil, (event.object as? NSWindow)?.delegate === app { stop() }
+    }
     .onDisappear { stop() }
   }
 
