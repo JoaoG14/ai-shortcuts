@@ -1,0 +1,691 @@
+import SwiftUI
+
+extension Font {
+  static func rounded(_ size: CGFloat, _ weight: Weight = .bold) -> Font {
+    .system(size: size, weight: weight, design: .rounded)
+  }
+}
+struct ActionIcon: View {
+  var action: TextAction
+  var body: some View {
+    Group {
+      if action.icon == "textformat.abc" {
+        Text(verbatim: "Abc").font(.rounded(13, .bold))
+      } else {
+        Image(systemName: action.icon).font(.system(size: 16, weight: .semibold))
+      }
+    }
+    .foregroundStyle(.white)
+    .frame(width: 34, height: 34).background(action.color, in: Circle())
+    .accessibilityHidden(true)
+  }
+}
+
+struct ShortcutKeycaps: View {
+  let shortcut: BindingKey
+
+  private var keys: [String] {
+    if shortcut == .doubleControl { return [shortcut.label] }
+    var parts = shortcut.label.split(separator: " ").map(String.init)
+    if shortcut.code == 49 { parts.append("Space") }
+    return parts
+  }
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 6)
+    HStack(spacing: 4) {
+      ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+        Text(verbatim: key)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Color(red: 0.40, green: 0.41, blue: 0.44))
+          .padding(.horizontal, shortcut == .doubleControl ? 8 : 7)
+          .frame(minWidth: 24).frame(height: 23)
+          .background(Color(red: 0.98, green: 0.98, blue: 0.984), in: shape)
+          .overlay(shape.strokeBorder(Color(red: 0.886, green: 0.890, blue: 0.902)))
+          .padding(.bottom, 1)
+          .background(Color(red: 0.843, green: 0.851, blue: 0.867), in: shape)
+      }
+    }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel(keys.joined(separator: " "))
+  }
+}
+struct DarkButton: ButtonStyle {
+  var compact = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.font(.rounded(14, .bold))
+      .padding(.horizontal, compact ? 15 : 19).frame(height: compact ? 32 : 36)
+      .foregroundStyle(.white).background(
+        .black.opacity(configuration.isPressed ? 0.7 : 0.92), in: Capsule())
+      .contentShape(Capsule())
+  }
+}
+
+extension View {
+  fileprivate func darkButton(compact: Bool = false) -> some View {
+    buttonStyle(DarkButton(compact: compact)).buttonPointer()
+  }
+}
+
+struct RootView: View {
+  @EnvironmentObject var settings: Settings
+  @EnvironmentObject var app: AppController
+  @State private var draft = TextAction.blank
+  @State private var editing = false
+  @State private var editorMessage = ""
+  @State private var connection: Provider?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private var pageAnimation: Animation? { reduceMotion ? nil : .smooth(duration: 0.24) }
+  @AppStorage("onboardingStep") private var step = 0
+
+  private var pageTitle: String {
+    if app.showingSettings { return "Settings" }
+    guard editing else { return "Actions" }
+    return settings.actions.contains { $0.id == draft.id } ? "Edit action" : "New action"
+  }
+
+  var body: some View {
+    ZStack {
+      if settings.onboarded {
+        mainContent.transition(.opacity)
+      } else {
+        onboarding.transition(.opacity)
+      }
+    }
+    .frame(width: 640, height: 533).background(.white).preferredColorScheme(.light)
+    .animation(onboardingAnimation, value: settings.onboarded)
+    .sheet(item: $connection) { provider in
+      ConnectionView(provider: provider) { if !settings.onboarded { step = 2 } }
+    }
+  }
+
+  private var mainContent: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Spacer()
+        if app.showingSettings || editing {
+          Button {
+            if app.showingSettings { app.showingSettings = false } else { editing = false }
+          } label: {
+            Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+              .frame(width: 30, height: 30).background(.gray.opacity(0.10), in: Circle())
+          }
+          .buttonStyle(.plain).buttonPointer().keyboardShortcut(.cancelAction)
+          .accessibilityLabel(app.showingSettings ? "Close Settings" : "Close action editor")
+        } else {
+          Button { app.showingSettings = true } label: {
+            Label("Settings", systemImage: "gearshape")
+              .font(.system(size: 12, weight: .semibold))
+              .padding(.horizontal, 11).frame(height: 30)
+              .background(.gray.opacity(0.10), in: Capsule())
+          }.buttonStyle(.plain).buttonPointer()
+        }
+      }
+      .padding(.trailing, 24).frame(height: 59)
+      .animation(pageAnimation, value: app.showingSettings || editing)
+      VStack(spacing: 0) {
+        pageHeader
+        ZStack {
+          if !app.showingSettings && editing {
+            EditorView(draft: $draft, message: $editorMessage) { editing = false }
+              .padding(.top, 16)
+              .transition(.opacity.combined(with: .offset(x: 22)))
+          } else {
+            mainPage(settingsOpen: app.showingSettings)
+              .transition(.opacity.combined(with: .offset(x: -14)))
+          }
+        }
+        .animation(pageAnimation, value: editing)
+        .animation(pageAnimation, value: app.showingSettings)
+      }
+      .frame(maxWidth: 500)
+      .padding(.top, 8)
+    }
+  }
+
+  private var onboardingAnimation: Animation {
+    reduceMotion ? .easeOut(duration: 0.14) : .smooth(duration: 0.24)
+  }
+
+  private var stepTransition: AnyTransition {
+    guard !reduceMotion else { return .opacity }
+    return .asymmetric(
+      insertion: .opacity.combined(with: .offset(x: 18)),
+      removal: .opacity.combined(with: .offset(x: -12)))
+  }
+
+  private var onboarding: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 5) {
+        ForEach(0..<4) { index in
+          Capsule().fill(index == step ? Color.primary : .gray.opacity(0.23)).frame(
+            width: index == step ? 18 : 6, height: 6)
+        }
+      }.frame(height: 56)
+      .animation(reduceMotion ? nil : onboardingAnimation, value: step)
+      ZStack {
+        VStack(spacing: 0) {
+          switch step {
+          case 0:
+            Spacer()
+            WelcomeKeys().padding(.bottom, 47)
+            Text("Welcome to Ditto").font(.rounded(45, .heavy))
+            Text("Polish selected text with a double-tap of left Control.").foregroundStyle(
+              .secondary)
+            Button("Get started  →") { step = 1 }.darkButton().padding(.top, 27)
+            Spacer()
+          case 1:
+            Text("Connect your AI").font(.rounded(35, .heavy)).padding(.top, 20)
+            Text("Choose the account you want to use with Ditto.").foregroundStyle(.secondary)
+              .padding(.top, 4)
+            VStack(spacing: 0) { providerRows }.frame(width: 410).padding(.top, 16)
+            Button("Set up later") { step = 2 }.buttonStyle(.plain).buttonPointer().foregroundStyle(
+              .secondary
+            ).padding(20)
+            Spacer()
+          case 2:
+            AccessibilityStep {
+              if settings.provider != nil { step = 3 } else { settings.onboarded = true }
+            }
+          default: PracticeView { settings.onboarded = true }
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .id(step)
+        .transition(stepTransition)
+      }
+      .clipped()
+      .animation(onboardingAnimation, value: step)
+    }
+  }
+
+  private var pageHeader: some View {
+    HStack {
+      ZStack(alignment: .leading) {
+        Text(pageTitle).font(.rounded(34, .heavy)).lineLimit(1)
+          .accessibilityAddTraits(.isHeader).transition(.blurReplace).id(pageTitle)
+      }
+      .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: pageTitle)
+      Spacer()
+      if !app.showingSettings {
+        let enabled = !editing || (!app.recording
+          && !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          && !draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button(action: performHeaderAction) {
+          ZStack {
+            if editing {
+              Text("Save action").transition(.blurReplace)
+            } else {
+              Label("New action", systemImage: "plus").transition(.blurReplace)
+            }
+          }
+        }
+        .darkButton(compact: true)
+        .disabled(!enabled).opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(editing ? "Save action" : "New action")
+        .animation(pageAnimation, value: editing)
+      }
+    }
+    .frame(height: 57)
+    .animation(pageAnimation, value: app.showingSettings)
+  }
+
+  private func performHeaderAction() {
+    if !editing {
+      draft = .blank
+      editorMessage = ""
+      editing = true
+      return
+    }
+    if let shortcut = draft.shortcut,
+      settings.actions.contains(where: { $0.id != draft.id && $0.shortcut == shortcut })
+    {
+      editorMessage = "Another action uses this shortcut."
+      return
+    }
+    if let index = settings.actions.firstIndex(where: { $0.id == draft.id }) {
+      settings.actions[index] = draft
+    } else {
+      settings.actions.append(draft)
+    }
+    editing = false
+  }
+
+  private func mainPage(settingsOpen: Bool) -> some View {
+    ZStack {
+      ScrollView {
+        VStack(spacing: 0) {
+          if !settingsOpen {
+            ForEach(settings.actions) { action in
+              Button {
+                draft = action
+                editorMessage = ""
+                editing = true
+              } label: {
+                HStack(spacing: 13) {
+                  ActionIcon(action: action)
+                  Text(action.name).font(.rounded(16))
+                  Spacer()
+                  HStack(spacing: 21) {
+                    if let shortcut = action.shortcut { ShortcutKeycaps(shortcut: shortcut) }
+                    else { Text("Set shortcut").font(.caption).foregroundStyle(.secondary) }
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                      .frame(width: 13)
+                  }
+                }.frame(height: 70).contentShape(Rectangle())
+              }.buttonStyle(.plain).buttonPointer()
+              if action.id != settings.actions.last?.id { Divider() }
+            }
+          } else {
+            VStack(alignment: .leading, spacing: 0) {
+              Text("AI accounts").font(.rounded(15)).foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader).padding(.bottom, 4)
+              providerRows
+              Text("Permissions").font(.rounded(15)).foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader).padding(.top, 24)
+              Button {
+                if !app.accessibilityAllowed { app.allowAccess() }
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+              } label: {
+                HStack(spacing: 13) {
+                  Image(systemName: "accessibility").frame(width: 34, height: 34)
+                    .background(.gray.opacity(0.10), in: Circle())
+                  Text("Accessibility").font(.rounded(16))
+                  Spacer()
+                  if app.accessibilityAllowed { Circle().fill(.green).frame(width: 6, height: 6) }
+                  Text(app.accessibilityAllowed ? "Allowed" : "Allow access")
+                  Image(systemName: "chevron.right").font(.caption)
+                }.frame(height: 53).contentShape(Rectangle())
+              }.buttonStyle(.plain).buttonPointer()
+            }.padding(.top, 8)
+          }
+        }
+      }
+      .id(settingsOpen)
+      .transition(.opacity.combined(with: .offset(x: settingsOpen ? 14 : -14)))
+    }
+    .clipped()
+    .animation(pageAnimation, value: settingsOpen)
+  }
+
+  private var providerRows: some View {
+    ForEach(Provider.allCases) { provider in
+      Button {
+        if settings.configured.contains(provider), settings.provider != provider {
+          settings.provider = provider
+          if !settings.onboarded { step = 2 }
+        } else {
+          connection = provider
+        }
+      } label: {
+        HStack(spacing: 13) {
+          ProviderMark(provider: provider)
+          Text(provider.rawValue).font(.rounded(16))
+          Spacer()
+          Text(
+            settings.provider == provider
+              ? "✓  Default" : settings.configured.contains(provider) ? "Set as default" : "Connect"
+          )
+          .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 16).frame(height: 32)
+          .foregroundStyle(settings.provider == provider ? Color.accentColor : .primary)
+          .background(settings.provider == provider ? Color.accentColor.opacity(0.09) : .gray.opacity(0.09), in: Capsule())
+        }.frame(height: settings.onboarded ? 53 : 55).contentShape(Rectangle())
+      }.buttonStyle(.plain).buttonPointer()
+    }
+  }
+}
+private struct WelcomeKeys: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var appeared = false
+
+  var body: some View {
+    let visible = appeared || reduceMotion
+    HStack(alignment: .bottom, spacing: 12) {
+      ForEach(Array([1, 2, 0, 3, 4].enumerated()), id: \.offset) { i, n in
+        let a = TextAction.defaults[n]
+        let side: CGFloat = [68, 77, 88, 77, 68][i]
+        let archOffset: CGFloat = [23, 2, -5, 2, 23][i]
+        Image(systemName: a.icon).font(.system(size: side * 0.40, weight: .semibold))
+          .foregroundStyle(.white)
+          .frame(width: side, height: side)
+          .background(a.color.gradient, in: RoundedRectangle(cornerRadius: 17))
+          .shadow(color: a.color.opacity(0.5), radius: 0, y: 4)
+          .rotationEffect(.degrees(Double(i - 2) * 7), anchor: .bottom)
+          .offset(y: archOffset + (visible ? 0 : 10))
+          .opacity(visible ? 1 : 0)
+          .animation(.smooth(duration: 0.24).delay(0.04 * Double(abs(i - 2))), value: appeared)
+      }
+    }
+    .onAppear { appeared = true }
+    .accessibilityHidden(true)
+  }
+}
+
+private struct AccessibilityStep: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @EnvironmentObject var app: AppController
+  @State private var requested = false
+  let finish: () -> Void
+
+  var body: some View {
+    VStack(spacing: 18) {
+      Image(systemName: app.accessibilityAllowed ? "checkmark.circle.fill" : "accessibility")
+        .font(.system(size: 48, weight: .medium))
+        .foregroundStyle(app.accessibilityAllowed ? Color.green : .blue)
+        .accessibilityHidden(true)
+      Text(app.accessibilityAllowed ? "Accessibility is enabled" : "Allow Accessibility")
+        .font(.rounded(32, .heavy))
+      Text(app.accessibilityAllowed
+        ? "Ditto can now use your shortcuts in other apps."
+        : "Ditto needs access to read and replace the text you select.")
+        .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 355)
+      if app.accessibilityAllowed {
+        Button("Continue", action: finish).darkButton()
+      } else {
+        Button(requested ? "Open Accessibility Settings" : "Allow access") {
+          if requested {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+          } else {
+            requested = true
+            app.allowAccess()
+          }
+        }.darkButton()
+        if requested {
+          Text("In System Settings, turn on Ditto under Accessibility.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        Button("Set up later", action: finish).buttonStyle(.plain).buttonPointer().foregroundStyle(.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .contentTransition(.opacity)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: requested)
+    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: app.accessibilityAllowed)
+    .task {
+      while !Task.isCancelled {
+        app.refreshAccessibility()
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+  }
+}
+struct ProviderMark: View {
+  let provider: Provider
+  private var background: Color {
+    switch provider {
+    case .chatGPT, .gemini: return .white
+    case .claude: return Color(red: 0.85, green: 0.47, blue: 0.34)
+    case .grok: return .black
+    }
+  }
+  var body: some View {
+    Group {
+      if let url = Bundle.module.url(
+        forResource: provider.rawValue, withExtension: provider == .gemini ? "png" : "svg", subdirectory: "Marks"),
+        let mark = NSImage(contentsOf: url)
+      {
+        Image(nsImage: mark).renderingMode(.original).resizable().scaledToFit().frame(width: 22, height: 22)
+      } else {
+        Text(String(provider.rawValue.prefix(1))).bold()
+      }
+    }
+    .frame(width: 34, height: 34).background(background, in: Circle())
+    .accessibilityHidden(true)
+  }
+}
+
+struct ConnectionView: View {
+  @EnvironmentObject var settings: Settings
+  @Environment(\.dismiss) var dismiss
+  let provider: Provider
+  let connected: () -> Void
+  private enum Phase { case checking, install, signIn, signingIn, waitingForGemini }
+  @State private var phase = Phase.checking
+  @State private var attempt = 0
+  @State private var retryOnReturn = false
+  @State private var error = ""
+
+  var body: some View {
+    VStack(spacing: 16) {
+      ProviderMark(provider: provider)
+      Text(provider.rawValue).font(.rounded(26))
+      if settings.configured.contains(provider) {
+        Button("Remove from Ditto") {
+          settings.configured.remove(provider)
+          if settings.provider == provider {
+            settings.provider = Provider.allCases.first(where: settings.configured.contains)
+          }
+          dismiss()
+        }.buttonPointer()
+      } else {
+        switch phase {
+        case .checking, .signingIn:
+          ProgressView().controlSize(.small)
+          Text(phase == .checking ? "Checking account…" : "Finish signing in in your browser.")
+            .foregroundStyle(.secondary)
+        case .install:
+          Button("Get " + provider.tool) {
+            retryOnReturn = NSWorkspace.shared.open(provider.installURL)
+            if !retryOnReturn { error = "Couldn’t open the installation guide." }
+          }.darkButton()
+        case .signIn:
+          Button("Sign in with " + provider.rawValue) {
+            phase = .signingIn
+            attempt += 1
+          }.darkButton()
+        case .waitingForGemini:
+          Text("Finish signing in in Terminal, then return to Ditto.").foregroundStyle(.secondary)
+        }
+        if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
+        if phase == .signIn || phase == .waitingForGemini {
+          Button("Check again") { checkAgain() }.buttonStyle(.plain).buttonPointer()
+        }
+      }
+      Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.plain).buttonPointer()
+    }
+    .padding(30).frame(width: 360)
+    .task(id: attempt) { await connect() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      if retryOnReturn { checkAgain() }
+    }
+  }
+
+  private func checkAgain() {
+    retryOnReturn = false
+    phase = .checking
+    attempt += 1
+  }
+
+  @MainActor private func connect() async {
+    guard !settings.configured.contains(provider) else { return }
+    error = ""
+    guard let executable = provider.executable else {
+      phase = .install
+      return
+    }
+    do {
+      if phase == .checking {
+        if try await provider.hasSession(using: executable) {
+          try Task.checkCancellation()
+          useAccount()
+          return
+        }
+        try Task.checkCancellation()
+      }
+      if provider == .gemini {
+        phase = .waitingForGemini
+        retryOnReturn = true
+        try provider.openGeminiSignIn(using: executable)
+      } else {
+        phase = .signingIn
+        try await provider.signIn(using: executable)
+        try Task.checkCancellation()
+        useAccount()
+      }
+    } catch {
+      guard !Task.isCancelled else { return }
+      retryOnReturn = false
+      self.error = phase == .checking ? "Couldn’t verify this account." : error.localizedDescription
+      phase = .signIn
+    }
+  }
+
+  private func useAccount() {
+    settings.configured.insert(provider)
+    settings.provider = provider
+    connected()
+    dismiss()
+  }
+}
+
+struct PracticeView: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @EnvironmentObject var app: AppController
+  @EnvironmentObject var settings: Settings
+  let finish: () -> Void
+  @State private var selectedRange = NSRange(location: 0, length: 0)
+  @State private var result = ""
+  @State private var busy = false
+  @State private var error = ""
+  @State private var monitor: Any?
+  @State private var task: Task<Void, Never>?
+  let sample = "i didnt sent the files you asks for."
+  func run() {
+    guard !settings.onboarded, !busy, result.isEmpty, let provider = settings.provider,
+      selectedRange.length > 0, let range = Range(selectedRange, in: sample)
+    else { return }
+    busy = true
+    error = ""
+    app.indicator?.show(.working("Polish"))
+    task = Task {
+      do {
+        let polished = try await provider.generate(
+          instruction: TextAction.defaults[0].prompt, selection: String(sample[range]))
+        try Task.checkCancellation()
+        result = sample.replacingCharacters(in: range, with: polished)
+        app.indicator?.show(.done("Sample polished"))
+      } catch {
+        guard !Task.isCancelled else { return }
+        self.error = error.localizedDescription
+        app.indicator?.show(.failed(error.localizedDescription))
+      }
+      busy = false
+    }
+  }
+  var body: some View {
+    VStack(spacing: 21) {
+      Text(result.isEmpty ? "Try your first shortcut" : "Your first polish").font(
+        .rounded(35, .heavy))
+      Text(result.isEmpty
+        ? (selectedRange.length == 0 ? "Select some text in the sentence below." : "Double-tap left Control to polish your selection.")
+        : "Try it next on a sentence in Notes or Mail.")
+        .foregroundStyle(.secondary)
+      ZStack {
+        if result.isEmpty {
+          PracticeSentence(text: sample, selection: $selectedRange)
+            .frame(height: 38)
+        } else {
+          Text(result).font(.system(size: 24, weight: .medium)).multilineTextAlignment(.center)
+        }
+      }
+      .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 100)
+      .background(.gray.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
+      ZStack {
+        if busy {
+          LoadingPill(title: "Polishing")
+        } else if result.isEmpty && selectedRange.length > 0 {
+          PracticeShortcutHint()
+        }
+      }.frame(height: 81)
+      if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
+      if result.isEmpty {
+        Button("Skip", action: finish).buttonStyle(.plain)
+          .foregroundStyle(.secondary).buttonPointer()
+      } else {
+        Button("Open Actions", action: finish).darkButton()
+      }
+    }.padding(.horizontal, 60).padding(.top, 23).frame(maxHeight: .infinity, alignment: .top)
+      .contentTransition(.opacity)
+      .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: busy)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selectedRange.length > 0)
+      .onAppear {
+        var taps = ControlTaps()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { e in
+          if e.type == .flagsChanged
+            && e.modifierFlags.intersection([.command, .option, .shift]).isEmpty
+          {
+            if taps.update(
+              code: e.keyCode, pressed: e.modifierFlags.contains(.control), time: e.timestamp)
+            {
+              run()
+            }
+          } else {
+            taps.reset()
+          }
+          return e
+        }
+      }.onDisappear {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        task?.cancel()
+        if busy { app.indicator?.show(.idle) }
+      }
+  }
+}
+
+private struct PracticeShortcutHint: View {
+  var body: some View {
+    let key = RoundedRectangle(cornerRadius: 15)
+    HStack(spacing: 13) {
+      VStack(alignment: .leading, spacing: 0) {
+        Image(systemName: "control").resizable().fontWeight(.semibold)
+          .frame(width: 18, height: 11)
+        Spacer()
+        Text("control").font(.rounded(14, .semibold))
+      }
+      .foregroundStyle(Color(red: 0.22, green: 0.41, blue: 0.52))
+      .padding(13).frame(width: 96, height: 74, alignment: .leading)
+      .background(LinearGradient(colors: [.white, Color(red: 0.93, green: 0.96, blue: 0.99)],
+        startPoint: .topLeading, endPoint: .bottomTrailing), in: key)
+      .overlay(key.strokeBorder(Color(red: 0.78, green: 0.86, blue: 0.92)))
+      .padding(.bottom, 7)
+      .background(Color(red: 0.76, green: 0.83, blue: 0.89), in: key)
+      .shadow(color: .black.opacity(0.06), radius: 4, y: 3)
+      Text(verbatim: "×2").font(.rounded(20, .semibold))
+        .foregroundStyle(Color(red: 0.39, green: 0.45, blue: 0.49))
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Double-tap left Control")
+  }
+}
+
+private struct PracticeSentence: NSViewRepresentable {
+  let text: String
+  @Binding var selection: NSRange
+
+  func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+  func makeNSView(context: Context) -> NSTextView {
+    let view = NSTextView()
+    view.string = text
+    view.font = .systemFont(ofSize: 24, weight: .medium)
+    view.alignment = .center
+    view.isEditable = false
+    view.isSelectable = true
+    view.drawsBackground = false
+    view.textContainerInset = NSSize(width: 0, height: 4)
+    view.setAccessibilityLabel("Practice sentence")
+    view.delegate = context.coordinator
+    return view
+  }
+
+  func updateNSView(_ view: NSTextView, context: Context) {}
+
+  final class Coordinator: NSObject, NSTextViewDelegate {
+    @Binding var selection: NSRange
+    init(selection: Binding<NSRange>) { _selection = selection }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+      guard let view = notification.object as? NSTextView else { return }
+      selection = view.selectedRange()
+    }
+  }
+}

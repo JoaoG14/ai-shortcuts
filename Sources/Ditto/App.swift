@@ -1,0 +1,334 @@
+import SwiftUI
+
+@main
+enum DittoApp {
+  @MainActor static func main() {
+    let app = NSApplication.shared
+    let delegate = AppController()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
+  }
+}
+
+private final class DittoWindow: NSWindow {
+  override func update() {
+    super.update()
+    guard !styleMask.contains(.fullScreen) else { return }
+    let buttons: [ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    for (index, type) in buttons.enumerated() {
+      guard let button = standardWindowButton(type), let bar = button.superview else { continue }
+      let center = NSPoint(x: 31 + CGFloat(index) * 22, y: frame.height - 29.5)
+      let point = bar.convert(center, from: nil)
+      // AppKit draws a 12-point light inside its 14-point button.
+      let rect = NSRect(x: point.x - 8, y: point.y - 8, width: 16, height: 16)
+      if button.frame != rect {
+        button.frame = rect
+        button.setBoundsSize(NSSize(width: 14, height: 14))
+      }
+    }
+  }
+}
+
+@MainActor final class AppController: NSObject, NSApplicationDelegate, ObservableObject {
+  let settings = Settings()
+  private let listener = KeyListener()
+  private var taps = ControlTaps()
+  private var swallowed: Set<UInt16> = []
+  private var window: NSWindow!
+  private var item: NSStatusItem!
+  private(set) var indicator: MenuBarIndicator?
+  private var panel: NSPanel?
+  private var sourceWindow: SourceWindow?
+  private var panelTimer: Timer?
+  private var panelSize = NSSize.zero
+  private var request: Task<Void, Never>?
+  private var target: Selection?
+  @Published var showingSettings = false
+  @Published private(set) var accessibilityAllowed = AXIsProcessTrusted()
+  @Published var recording = false
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let menu = NSMenu()
+    let application = NSMenuItem()
+    menu.addItem(application)
+    application.submenu = NSMenu()
+    application.submenu?.addItem(
+      withTitle: "Quit Ditto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let edit = NSMenuItem()
+    menu.addItem(edit)
+    edit.submenu = NSMenu(title: "Edit")
+    for (title, selector, key) in [
+      ("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"),
+    ] {
+      edit.submenu?.addItem(
+        withTitle: title, action: NSSelectorFromString(selector), keyEquivalent: key)
+    }
+    NSApp.mainMenu = menu
+    item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    indicator = item.button.map(MenuBarIndicator.init(button:))
+    item.menu = NSMenu()
+    item.menu?.addItem(withTitle: "Open Ditto", action: #selector(showWindow), keyEquivalent: "")
+      .target = self
+    item.menu?.addItem(
+      withTitle: "Quit Ditto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    let root = RootView().environmentObject(self).environmentObject(settings)
+    window = DittoWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 640, height: 533),
+      styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
+      defer: false)
+    window.title = "Ditto"
+    window.titleVisibility = .hidden
+    // A transparent unified toolbar leaves room for the traffic lights beside the navigation controls.
+    window.toolbarStyle = .unified
+    window.toolbar = NSToolbar(identifier: "Ditto")
+    window.titlebarSeparatorStyle = .none
+    window.titlebarAppearsTransparent = true
+    window.collectionBehavior.insert(.fullScreenPrimary)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: root.ignoresSafeArea(.container, edges: .top))
+    host.sizingOptions = []
+    window.contentView = host
+    window.setContentSize(NSSize(width: 640, height: 533))
+    window.center()
+    listener.handle = { [weak self] e in self?.keyboard(e) ?? false }
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(frontmostAppChanged), name: NSWorkspace.didActivateApplicationNotification,
+      object: nil)
+    refreshAccessibility()
+    showWindow()
+  }
+  func applicationDidBecomeActive(_ notification: Notification) { refreshAccessibility() }
+  @objc private func frontmostAppChanged(_ notification: Notification) {
+    if target != nil { refreshPanel() }
+    // The user can grant access in System Settings, then go straight to their text editor.
+    if !listener.isListening { refreshAccessibility() }
+  }
+  func refreshAccessibility() {
+    let allowed = AXIsProcessTrusted()
+    if accessibilityAllowed != allowed { accessibilityAllowed = allowed }
+    if allowed { listener.start() }
+  }
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+  {
+    showWindow()
+    return true
+  }
+  @objc func showWindow() {
+    NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
+  }
+  func allowAccess() {
+    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    refreshAccessibility()
+  }
+
+  private func keyboard(_ e: NSEvent) -> Bool {
+    if e.type == .keyUp { return swallowed.remove(e.keyCode) != nil }
+    if e.type == .keyDown && swallowed.contains(e.keyCode) { return true }
+    if e.type == .keyDown, e.keyCode == 53, panel?.isVisible == true,
+      e.modifierFlags.intersection(BindingKey.mask).isEmpty {
+      if let target, currentSource(for: target) == nil { return false }
+      closePanel()
+      swallowed.insert(e.keyCode)
+      return true
+    }
+    guard settings.onboarded, !NSApp.isActive, !recording else {
+      taps.reset()
+      return false
+    }
+    let found: TextAction?
+    if e.type == .flagsChanged {
+      guard e.modifierFlags.intersection([.command, .option, .shift]).isEmpty else {
+        taps.reset()
+        return false
+      }
+      guard
+        taps.update(code: e.keyCode, pressed: e.modifierFlags.contains(.control), time: e.timestamp)
+      else { return false }
+      found = settings.actions.first { $0.shortcut == .doubleControl }
+    } else if e.type == .keyDown {
+      taps.reset()
+      found = settings.actions.first { $0.shortcut?.matches(e) == true }
+    } else {
+      return false
+    }
+    guard let found else { return false }
+    if e.type == .keyDown { swallowed.insert(e.keyCode) }
+    DispatchQueue.main.async { self.run(found) }
+    return e.type == .keyDown
+  }
+
+  private func run(_ selected: TextAction) {
+    closePanel()
+    do {
+      let selection = try Selection.capture()
+      guard let source = SourceWindow.frontmost(in: selection.pid) else {
+        throw DittoError("Bring the window with your selected text to the front and try again.")
+      }
+      sourceWindow = source
+      target = selection
+      guard let provider = settings.provider else {
+        throw DittoError("Choose an AI account in Settings.")
+      }
+      indicator?.show(.working(selected.name))
+      present(
+        LoadingPill(title: selected.name == "Polish" ? "Polishing" : selected.name),
+        size: NSSize(width: selected.name == "Polish" ? 110 : 170, height: 32))
+      request = Task {
+        do {
+          let result = try await provider.generate(
+            instruction: selected.prompt, selection: selection.text)
+          try Task.checkCancellation()
+          do {
+            if selected.replacesText {
+              guard currentSource(for: selection) != nil else {
+                throw DittoError("The original window is no longer focused.")
+              }
+              try selection.replace(with: result)
+            } else {
+              try copyResult(result)
+            }
+          } catch {
+            errorPanel(error.localizedDescription, result: result)
+            return
+          }
+          closePanel()
+          indicator?.show(.done(selected.replacesText ? "Text replaced" : "Result copied"))
+        } catch {
+          if !Task.isCancelled { errorPanel(error.localizedDescription) }
+        }
+      }
+    } catch { errorPanel(error.localizedDescription) }
+  }
+
+  private func closePanel() {
+    indicator?.show(.idle)
+    panelTimer?.invalidate()
+    panelTimer = nil
+    sourceWindow = nil
+    request?.cancel()
+    request = nil
+    panel?.orderOut(nil)
+    panel = nil
+    target = nil
+  }
+  private func present<V: View>(_ content: V, size: NSSize) {
+    panel?.orderOut(nil)
+    let p = NSPanel(
+      contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+      defer: false)
+    p.level = .normal
+    p.isOpaque = false
+    p.backgroundColor = .clear
+    p.hasShadow = true
+    p.hidesOnDeactivate = false
+    p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+    p.contentView = NSHostingView(
+      rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity).environment(
+        \.colorScheme, .light))
+    panel = p
+    panelSize = size
+    if target != nil {
+      if panelTimer == nil {
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+          MainActor.assumeIsolated { self?.refreshPanel() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        panelTimer = timer
+      }
+      refreshPanel()
+    } else {
+      // Capture errors have no selection to attach to.
+      p.setContentSize(size)
+      p.setFrameTopLeftPoint(NSEvent.mouseLocation)
+      p.setFrame(p.constrainFrameRect(p.frame, to: p.screen), display: true)
+      p.orderFrontRegardless()
+    }
+  }
+
+  private func currentSource(for target: Selection) -> SourceWindow? {
+    guard let current = SourceWindow.frontmost(in: target.pid),
+      current.number == sourceWindow?.number, target.isSourceWindowFocused
+    else { return nil }
+    return current
+  }
+
+  private func refreshPanel() {
+    guard let panel, let target, let sourceWindow else { return }
+    guard let current = currentSource(for: target) else {
+      if panel.isVisible { panel.orderOut(nil) }
+      if !sourceWindow.exists { closePanel() }
+      return
+    }
+    let anchor = NSPoint(x: target.anchor.x + current.frame.minX - sourceWindow.frame.minX,
+      y: target.anchor.y + current.frame.maxY - sourceWindow.frame.maxY)
+    let screens = NSScreen.screens.filter { $0.visibleFrame.intersects(current.frame) }
+    let screen = screens.first { $0.frame.contains(anchor) } ?? screens.first
+    guard let screen,
+      let rect = SourceWindow.panelFrame(size: panelSize, anchor: anchor,
+        current: current.frame, visible: screen.visibleFrame)
+    else { panel.orderOut(nil); return }
+    if panel.frame != rect { panel.setFrame(rect, display: true) }
+    if !panel.isVisible {
+      panel.order(.above, relativeTo: current.number)
+    }
+  }
+  private func errorPanel(_ message: String, result: String? = nil) {
+    indicator?.show(.failed(message))
+    present(
+      VStack(alignment: .leading, spacing: 14) {
+        Text(message).fixedSize(horizontal: false, vertical: true)
+        HStack {
+          if let result {
+            Button("Copy result") {
+              do {
+                try self.copyResult(result)
+                self.closePanel()
+                self.indicator?.show(.done("Result copied"))
+              } catch { self.errorPanel(error.localizedDescription, result: result) }
+            }.buttonPointer()
+          } else {
+            Button("Open Ditto") {
+              self.closePanel()
+              self.showingSettings = true
+              self.showWindow()
+            }.buttonPointer()
+          }
+          Spacer()
+          Button("Dismiss") { self.closePanel() }.buttonPointer()
+        }
+      }.padding(18).background(.white, in: RoundedRectangle(cornerRadius: 16)),
+      size: NSSize(width: 340, height: 126))
+  }
+  private func copyResult(_ result: String) throws {
+    NSPasteboard.general.clearContents()
+    guard NSPasteboard.general.setString(result, forType: .string) else {
+      throw DittoError("Couldn’t copy the result to the clipboard.")
+    }
+  }
+}
+
+struct LoadingPill: View {
+  let title: String
+  @Environment(\.accessibilityReduceMotion) var reduce
+  var body: some View {
+    HStack(spacing: 7) {
+      TimelineView(.animation(minimumInterval: 1 / 20, paused: reduce)) { time in
+        HStack(spacing: 2) {
+          ForEach(0..<3) { n in
+            Circle().fill(
+              .white.opacity(
+                reduce
+                  ? 1 : 0.65 + 0.35 * cos(time.date.timeIntervalSinceReferenceDate * 6 - Double(n)))
+            ).frame(width: 4, height: 4)
+          }
+        }.frame(width: 21, height: 21).background(.blue, in: Circle())
+      }
+      Text(title).bold().font(.system(size: 13)).lineLimit(1)
+    }.padding(.leading, 5).padding(.trailing, 11).frame(height: 31).background(
+      .white, in: Capsule()
+    ).overlay(Capsule().strokeBorder(.black.opacity(0.12)))
+  }
+}

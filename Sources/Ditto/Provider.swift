@@ -1,0 +1,199 @@
+import AppKit
+
+struct DittoError: LocalizedError {
+  var message: String
+  init(_ message: String) { self.message = message }
+  var errorDescription: String? { message }
+}
+
+enum Provider: String, CaseIterable, Codable, Identifiable {
+  case chatGPT = "ChatGPT"
+  case claude = "Claude"
+  case gemini = "Gemini"
+  case grok = "Grok"
+  var id: Self { self }
+  var tool: String { self == .chatGPT ? "codex" : rawValue.lowercased() }
+  var installURL: URL {
+    URL(
+      string: [
+        Self.chatGPT: "https://developers.openai.com/codex/cli/",
+        .claude: "https://code.claude.com/docs/en/quickstart",
+        .gemini: "https://geminicli.com/docs/get-started/",
+        .grok: "https://docs.x.ai/build/overview",
+      ][self]!)!
+  }
+  var loginArgs: [String] {
+    switch self {
+    case .chatGPT: return ["login"]
+    case .grok: return ["login", "--oauth"]
+    case .claude: return ["auth", "login"]
+    case .gemini: return []
+    }
+  }
+  static var searchPath: String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let nvm = home + "/.nvm/versions/node"
+    let versions = (try? FileManager.default.contentsOfDirectory(atPath: nvm)) ?? []
+    return
+      ([home + "/.local/bin", home + "/.grok/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+      + versions.sorted { $0.localizedStandardCompare($1) == .orderedDescending }.map {
+        nvm + "/" + $0 + "/bin"
+      }
+      + [ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
+  }
+  var executable: URL? {
+    Self.searchPath.split(separator: ":").map {
+      URL(fileURLWithPath: String($0)).appendingPathComponent(tool)
+    }
+    .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+  }
+  func hasSession(using executable: URL) async throws -> Bool {
+    switch self {
+    case .chatGPT:
+      return try await runAccountCommand(["login", "status"], using: executable) == 0
+    case .claude:
+      return try await runAccountCommand(["auth", "status"], using: executable) == 0
+    case .gemini, .grok:
+      // These clients have no sign-in status command.
+      _ = try await generate(instruction: "Respond only with OK.", selection: "Connection test",
+        using: executable)
+      return true
+    }
+  }
+
+  func signIn(using executable: URL) async throws {
+    guard try await runAccountCommand(loginArgs, using: executable) == 0 else {
+      throw DittoError("Sign-in didn’t finish. Try again.")
+    }
+  }
+
+  private func runAccountCommand(_ arguments: [String], using executable: URL) async throws -> Int32 {
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = arguments
+    process.currentDirectoryURL = FileManager.default.temporaryDirectory
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = Self.searchPath
+    process.environment = env
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try await run(process, timeout: arguments == loginArgs ? .seconds(300) : .seconds(15))
+    return process.terminationStatus
+  }
+
+  // Gemini starts sign-in from its interactive terminal menu.
+  @MainActor func openGeminiSignIn(using executable: URL) throws {
+    func quote(_ value: String) -> String {
+      "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+    let script = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "Ditto-login-\(UUID()).command")
+    let body =
+      "#!/bin/sh\nrm -f -- \"$0\"\nexport PATH=" + quote(Self.searchPath)
+      + "\ncd \"$TMPDIR\" || exit 1\nexec "
+      + quote(executable.path) + "\n"
+    try body.write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    guard NSWorkspace.shared.open(script) else {
+      throw DittoError("Open Terminal and run \(tool) to sign in.")
+    }
+  }
+
+  func generate(instruction: String, selection: String, using command: URL? = nil) async throws
+    -> String
+  {
+    guard let executable = command ?? executable else {
+      throw DittoError("Install \(tool) and sign in through Settings.")
+    }
+    let input = """
+      You are Ditto, a text editor. Return only the requested text without commentary.
+      Work only from the supplied passage. Do not use tools, browse, or perform external actions.
+      Editing instruction: \(instruction)
+
+      Selected passage:
+      \(selection)
+      """
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Ditto-\(UUID())")
+    try FileManager.default.createDirectory(
+      at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let source = dir.appendingPathComponent("input")
+    try Data(input.utf8).write(to: source)
+    let final = dir.appendingPathComponent("reply")
+    let out = dir.appendingPathComponent("output")
+    let err = dir.appendingPathComponent("error")
+    try Data().write(to: out)
+    try Data().write(to: err)
+    let stdin = try FileHandle(forReadingFrom: source)
+    let stdout = try FileHandle(forWritingTo: out)
+    let stderr = try FileHandle(forWritingTo: err)
+    defer {
+      try? stdin.close()
+      try? stdout.close()
+      try? stderr.close()
+    }
+    let process = Process()
+    process.executableURL = executable
+    process.currentDirectoryURL = dir
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = Self.searchPath
+    process.environment = env
+    process.standardInput = stdin
+    process.standardOutput = stdout
+    process.standardError = stderr
+    switch self {
+    case .chatGPT:
+      process.arguments = [
+        "-a", "never", "exec", "--ignore-user-config", "--disable", "shell_tool", "--disable",
+        "unified_exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-o",
+        final.path, "-",
+      ]
+    case .claude:
+      process.arguments = [
+        "-p", "--tools", "", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
+        "--setting-sources", "", "--no-session-persistence", "--output-format", "text",
+      ]
+    case .gemini:
+      let policy = dir.appendingPathComponent("policy.toml")
+      try "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\n".write(
+        to: policy, atomically: true, encoding: .utf8)
+      process.arguments = [
+        "--policy", policy.path, "--extensions", "none", "--output-format", "text", "-p",
+        "Edit the supplied passage.",
+      ]
+    case .grok:
+      process.arguments = [
+        "--tools", "", "--deny", "MCPTool", "--no-subagents", "--disable-web-search", "--max-turns",
+        "1", "--permission-mode", "dontAsk", "--prompt-file", source.path,
+      ]
+    }
+    try await run(process, timeout: .seconds(120))
+    guard process.terminationStatus == 0 else {
+      throw DittoError(
+        "\(rawValue) could not finish (exit \(process.terminationStatus)). Check \(tool) sign-in, version and usage limits in Terminal."
+      )
+    }
+    let reply = try String(contentsOf: self == .chatGPT ? final : out, encoding: .utf8)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !reply.isEmpty else { throw DittoError("\(rawValue) returned an empty response.") }
+    return reply
+  }
+
+  private func run(_ process: Process, timeout: Duration) async throws {
+    try Task.checkCancellation()
+    try process.run()
+    let deadline = ContinuousClock.now + timeout
+    do {
+      while process.isRunning {
+        guard ContinuousClock.now < deadline else {
+          throw DittoError("\(rawValue) timed out. Try again.")
+        }
+        try await Task.sleep(for: .milliseconds(90))
+      }
+    } catch {
+      if process.isRunning { process.terminate() }
+      throw error
+    }
+  }
+}

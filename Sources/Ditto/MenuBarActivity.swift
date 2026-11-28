@@ -1,0 +1,74 @@
+import AppKit
+
+enum MenuBarActivity {
+  case idle, working(String), done(String), failed(String)
+}
+
+private final class MenuBarSpinner: NSProgressIndicator {
+  // Keep the status menu clickable while a request is running.
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+@MainActor final class MenuBarIndicator {
+  private let button: NSStatusBarButton
+  private let spinner = MenuBarSpinner()
+  private let completionSound = NSSound(named: "Tink")
+  private var reset: Task<Void, Never>?
+
+  init(button: NSStatusBarButton) {
+    self.button = button
+    completionSound?.volume = 0.4
+    spinner.style = .spinning
+    spinner.controlSize = .small
+    spinner.isDisplayedWhenStopped = false
+    spinner.setAccessibilityElement(false)
+    spinner.translatesAutoresizingMaskIntoConstraints = false
+    button.addSubview(spinner)
+    NSLayoutConstraint.activate([
+      spinner.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+      spinner.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+      spinner.widthAnchor.constraint(equalToConstant: 14),
+      spinner.heightAnchor.constraint(equalToConstant: 14),
+    ])
+    show(.idle)
+  }
+
+  func show(_ activity: MenuBarActivity) {
+    reset?.cancel()
+    reset = nil
+    spinner.stopAnimation(nil)
+    let symbol: String?
+    let label: String
+    switch activity {
+    case .idle:
+      symbol = "sparkle"
+      label = "Ditto"
+    case .working(let name):
+      label = "Ditto is running \(name)"
+      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        symbol = "hourglass"
+      } else {
+        symbol = nil
+        spinner.startAnimation(nil)
+      }
+    case .done(let message):
+      completionSound?.play()
+      symbol = "checkmark.circle.fill"
+      label = "Ditto: \(message)"
+    case .failed(let message):
+      symbol = "exclamationmark.triangle.fill"
+      label = "Ditto: \(message)"
+    }
+    button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+    button.toolTip = label
+    button.setAccessibilityLabel(label)
+    switch activity {
+    case .done, .failed:
+      reset = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        self?.show(.idle)
+      }
+    case .idle, .working: break
+    }
+  }
+}
