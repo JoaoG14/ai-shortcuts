@@ -44,6 +44,12 @@ extension Provider {
     case .claude: "Claude Code"
     case .gemini: "Gemini CLI"
     case .grok: "Grok CLI"
+    case .deepSeek: "DeepSeek"
+    case .openCode: "OpenCode"
+    case .qwen: "Qwen Code"
+    case .ollama: "Ollama"
+    case .copilot: "Copilot CLI"
+    case .mistral: "Vibe"
     }
   }
 
@@ -70,7 +76,7 @@ extension Provider {
     let input = directory.appendingPathComponent(".initial-message")
     let message = instruction?.nonBlank.map { "\($0)\n\nSelected passage:\n\(selection)" } ?? selection
     var arguments = try modelArguments(for: options, in: directory)
-    arguments.append(self == .gemini ? "--prompt-interactive" : "--")
+    if let sessionPromptFlag { arguments.append(sessionPromptFlag) }
 
     // Leave stdin attached to the terminal. Use a file reference for messages too large for argv.
     let initial: String

@@ -17,7 +17,7 @@ cd ai-shortcuts
 open ".build/AI Shortcuts.app"
 ```
 
-1. Connect an account through its CLI. Choose [ChatGPT](https://developers.openai.com/codex/cli/), [Claude](https://code.claude.com/docs/en/quickstart), [Gemini](https://geminicli.com/docs/get-started/authentication/), or [Grok](https://docs.x.ai/build/overview).
+1. Connect an account through its CLI. Choose [ChatGPT](https://developers.openai.com/codex/cli/), [Claude](https://code.claude.com/docs/en/quickstart), [Gemini](https://geminicli.com/docs/get-started/authentication/), or [Grok](https://docs.x.ai/build/overview). **More providers** adds DeepSeek, OpenCode, Qwen, Ollama, Copilot, and Mistral.
 2. Allow **AI Shortcuts** in **System Settings → Privacy & Security → Accessibility** so it can read and replace selected text.
 3. Select a sentence in an editable field and double-tap **left Control**. Press **Esc** to cancel while it’s working.
 

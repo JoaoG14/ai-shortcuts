@@ -86,6 +86,7 @@ struct RootView: View {
   @State private var installedTerminals: [SessionTerminal] = []
   @State private var actionFadeHeight: CGFloat = 0
   @State private var connection: Provider?
+  @State private var showMoreProviders = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private var pageAnimation: Animation? { reduceMotion ? nil : .smooth(duration: 0.24) }
   @AppStorage("onboardingStep") private var step = 0
@@ -137,7 +138,12 @@ struct RootView: View {
       .animation(pageAnimation, value: app.showingSettings || editing)
       .overlay {
         if let saveConfirmation {
-          Label(saveConfirmation, systemImage: "checkmark.circle.fill")
+          Label {
+            Text(saveConfirmation)
+          } icon: {
+            Image(systemName: "checkmark.circle.fill")
+              .foregroundStyle(.green)
+          }
             .font(.rounded(13, .semibold))
             .padding(.horizontal, 13).padding(.vertical, 7)
             .background(.regularMaterial, in: Capsule())
@@ -159,7 +165,9 @@ struct RootView: View {
         pageHeader
         ZStack {
           if !app.showingSettings && editing {
-            EditorView(draft: $draft, message: $editorMessage) { editing = false }
+            EditorView(draft: $draft, message: $editorMessage, onConnect: { connection = $0 }) {
+              editing = false
+            }
               .padding(.top, 16)
               .transition(.opacity.combined(with: .offset(x: 22)))
           } else {
@@ -210,7 +218,10 @@ struct RootView: View {
             Text("Connect your AI").font(.rounded(35, .heavy)).padding(.top, 20)
             Text("Choose the account you want to use with AI Shortcuts.").foregroundStyle(.secondary)
               .padding(.top, 4)
-            VStack(spacing: 0) { providerRows }.frame(width: 410).padding(.top, 16)
+            ScrollView { providerRows }
+              .frame(width: 410)
+              .frame(maxHeight: 340)
+              .padding(.top, 16)
             Button("Set up later") { step = 2 }.buttonStyle(.plain).buttonPointer().foregroundStyle(
               .secondary
             ).padding(20)
@@ -343,7 +354,10 @@ struct RootView: View {
                   Image(systemName: "chevron.right").font(.caption)
                 }.frame(height: 53).contentShape(Rectangle())
               }.buttonStyle(.plain).buttonPointer()
-            }.padding(.top, 8)
+            }
+            .padding(.top, 8)
+            .padding(.trailing, 22)
+            .padding(.bottom, 36)
           }
         }
         .background { MinimalScrollbar().allowsHitTesting(false).accessibilityHidden(true) }
@@ -372,7 +386,38 @@ struct RootView: View {
   }
 
   private var providerRows: some View {
-    ForEach(Provider.allCases) { provider in
+    VStack(spacing: 0) {
+      providerList(Provider.featured)
+      Button {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { showMoreProviders.toggle() }
+      } label: {
+        HStack(spacing: 8) {
+          Text(showMoreProviders ? "Fewer providers" : "More providers")
+            .font(.rounded(15, .semibold))
+          Spacer()
+          Image(systemName: "chevron.down")
+            .font(.system(size: 11, weight: .bold))
+            .rotationEffect(.degrees(showMoreProviders ? 180 : 0))
+        }
+        .foregroundStyle(.secondary)
+        .frame(height: settings.onboarded ? 44 : 48)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).buttonPointer()
+      .accessibilityLabel(showMoreProviders ? "Fewer providers" : "More providers")
+      if showMoreProviders {
+        providerList(Provider.more)
+      }
+    }
+    .onAppear {
+      if Provider.more.contains(where: { settings.configured.contains($0) || settings.provider == $0 }) {
+        showMoreProviders = true
+      }
+    }
+  }
+
+  private func providerList(_ providers: [Provider]) -> some View {
+    ForEach(providers) { provider in
       Button {
         if settings.configured.contains(provider), settings.provider != provider {
           settings.provider = provider
@@ -476,9 +521,18 @@ struct ProviderMark: View {
   let provider: Provider
   private var background: Color {
     switch provider {
-    case .chatGPT, .gemini: return .white
+    case .chatGPT, .gemini, .ollama, .mistral: return .white
     case .claude: return Color(red: 0.85, green: 0.47, blue: 0.34)
-    case .grok: return .black
+    case .grok, .openCode: return .black
+    case .deepSeek: return Color(red: 0.30, green: 0.42, blue: 1)
+    case .qwen: return Color(red: 0.40, green: 0.22, blue: 0.72)
+    case .copilot: return Color(red: 0.13, green: 0.16, blue: 0.20)
+    }
+  }
+  private var usesLightMark: Bool {
+    switch provider {
+    case .grok, .openCode, .deepSeek, .qwen, .copilot: true
+    case .chatGPT, .claude, .gemini, .ollama, .mistral: false
     }
   }
   var body: some View {
@@ -490,6 +544,7 @@ struct ProviderMark: View {
         Image(nsImage: mark).renderingMode(.original).resizable().scaledToFit().frame(width: 22, height: 22)
       } else {
         Text(String(provider.rawValue.prefix(1))).bold()
+          .foregroundStyle(usesLightMark ? Color.white : Color.black)
       }
     }
     .frame(width: 34, height: 34).background(background, in: Circle())
@@ -502,7 +557,7 @@ struct ConnectionView: View {
   @Environment(\.dismiss) var dismiss
   let provider: Provider
   let connected: () -> Void
-  private enum Phase { case checking, install, signIn, signingIn, waitingForGemini }
+  private enum Phase { case checking, install, signIn, signingIn, waitingInTerminal }
   @State private var phase = Phase.checking
   @State private var attempt = 0
   @State private var retryOnReturn = false
@@ -532,15 +587,15 @@ struct ConnectionView: View {
             if !retryOnReturn { error = "Couldn’t open the installation guide." }
           }.primaryButton()
         case .signIn:
-          Button("Sign in with " + provider.rawValue) {
+          Button(provider == .ollama ? "Check Ollama" : "Sign in with " + provider.rawValue) {
             phase = .signingIn
             attempt += 1
           }.primaryButton()
-        case .waitingForGemini:
+        case .waitingInTerminal:
           Text("Finish signing in with \(settings.terminal.availableOrDefault.rawValue), then return to AI Shortcuts.").foregroundStyle(.secondary)
         }
         if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
-        if phase == .signIn || phase == .waitingForGemini {
+        if phase == .signIn || phase == .waitingInTerminal {
           Button("Check again") { checkAgain() }.buttonStyle(.plain).buttonPointer()
         }
       }
@@ -575,10 +630,10 @@ struct ConnectionView: View {
         }
         try Task.checkCancellation()
       }
-      if provider == .gemini {
-        phase = .waitingForGemini
+      if provider.opensSignInInTerminal {
+        phase = .waitingInTerminal
         retryOnReturn = true
-        try await provider.openGeminiSignIn(using: executable, in: settings.terminal.availableOrDefault)
+        try await provider.openTerminalSignIn(using: executable, in: settings.terminal.availableOrDefault)
       } else {
         phase = .signingIn
         try await provider.signIn(using: executable)

@@ -33,6 +33,24 @@ extension Provider {
         "gemini-3.1-pro-preview-customtools", "gemini-3-pro-preview", "gemini-2.5-pro",
         "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it"
       ].map(Self.geminiChoice)
+    case .deepSeek:
+      return [ModelChoice("deepseek-v4-pro", []), ModelChoice("deepseek-v4-flash", [])]
+    case .openCode:
+      return ["deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-flash", "anthropic/claude-sonnet-5-5"].map {
+        ModelChoice($0, [])
+      }
+    case .qwen:
+      return [ModelChoice("qwen3-coder-plus", [])]
+    case .ollama:
+      return ["llama3.2", "qwen3-coder", "gemma4"].map { ModelChoice($0, ["low", "medium", "high"]) }
+    case .copilot:
+      return ["gpt-6-astra", "claude-haiku-4.5", "fusion"].map {
+        ModelChoice($0, ["low", "medium", "high", "xhigh"])
+      }
+    case .mistral:
+      return ["devstral-2", "mistral-medium-3.5"].map {
+        ModelChoice($0, ["off", "low", "medium", "high", "xhigh", "max"])
+      }
     }
   }
 
@@ -111,6 +129,21 @@ extension Provider {
         let data = try await catalogOutput(["--list-models", "--output-format", "json"])
         let rows = try JSONSerialization.jsonObject(with: data) as? [Object] ?? []
         models = rows.compactMap { $0["modelId"] as? String }.map(Self.geminiChoice)
+      case .ollama:
+        let data = try await catalogOutput(["list"])
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n").dropFirst() {
+          guard let name = line.split(whereSeparator: \.isWhitespace).first else { continue }
+          models.append(ModelChoice(String(name), ["low", "medium", "high"]))
+        }
+      case .openCode:
+        let data = try await catalogOutput(["models"])
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+          let id = line.trimmingCharacters(in: .whitespaces)
+          guard id.contains("/") else { continue }
+          models.append(ModelChoice(id, []))
+        }
+      case .deepSeek, .qwen, .copilot, .mistral:
+        break
       }
       return models
     } catch { return [] }

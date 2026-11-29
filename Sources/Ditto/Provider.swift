@@ -11,8 +11,26 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
   case claude = "Claude"
   case gemini = "Gemini"
   case grok = "Grok"
+  case deepSeek = "DeepSeek"
+  case openCode = "OpenCode"
+  case qwen = "Qwen"
+  case ollama = "Ollama"
+  case copilot = "Copilot"
+  case mistral = "Mistral"
   var id: Self { self }
-  var tool: String { self == .chatGPT ? "codex" : rawValue.lowercased() }
+  /// The accounts shown before More providers is opened.
+  static var featured: [Provider] { [.chatGPT, .claude, .gemini, .grok] }
+  /// Popular CLIs kept behind More providers, including open-source ones and DeepSeek.
+  static var more: [Provider] { [.deepSeek, .openCode, .qwen, .ollama, .copilot, .mistral] }
+  var executableNames: [String] {
+    switch self {
+    case .chatGPT: ["codex"]
+    case .mistral: ["vibe"]
+    case .deepSeek: ["deepseek"]
+    default: [rawValue.lowercased()]
+    }
+  }
+  var tool: String { executableNames[0] }
   var installURL: URL {
     URL(
       string: [
@@ -20,14 +38,31 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         .claude: "https://code.claude.com/docs/en/quickstart",
         .gemini: "https://geminicli.com/docs/get-started/",
         .grok: "https://docs.x.ai/build/overview",
+        .deepSeek: "https://github.com/Hmbown/DeepSeek-TUI",
+        .openCode: "https://opencode.ai/docs",
+        .qwen: "https://github.com/QwenLM/qwen-code",
+        .ollama: "https://ollama.com/download",
+        .copilot: "https://github.com/github/copilot-cli",
+        .mistral: "https://docs.mistral.ai/vibe/code/overview",
       ][self]!)!
   }
   var loginArgs: [String] {
     switch self {
     case .chatGPT: return ["login"]
     case .grok: return ["login", "--oauth"]
-    case .claude: return ["auth", "login"]
-    case .gemini: return []
+    case .claude, .openCode: return ["auth", "login"]
+    case .deepSeek: return ["auth"]
+    case .copilot: return ["login"]
+    case .mistral: return ["--setup"]
+    case .ollama: return ["list"]
+    case .gemini, .qwen: return []
+    }
+  }
+  /// Sign-in needs a real terminal, so it cannot run with a closed stdin.
+  var opensSignInInTerminal: Bool {
+    switch self {
+    case .gemini, .deepSeek, .openCode, .qwen, .copilot, .mistral: true
+    case .chatGPT, .claude, .grok, .ollama: false
     }
   }
   static var searchPath: String {
@@ -42,10 +77,14 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       + [ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
   }
   var executable: URL? {
-    Self.searchPath.split(separator: ":").map {
-      URL(fileURLWithPath: String($0)).appendingPathComponent(tool)
+    let directories = Self.searchPath.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+    for name in executableNames {
+      if let match = directories.map({ $0.appendingPathComponent(name) })
+        .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) {
+        return match
+      }
     }
-    .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    return nil
   }
   func hasSession(using executable: URL) async throws -> Bool {
     switch self {
@@ -53,7 +92,20 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       return try await runAccountCommand(["login", "status"], using: executable) == 0
     case .claude:
       return try await runAccountCommand(["auth", "status"], using: executable) == 0
-    case .gemini, .grok:
+    case .ollama:
+      return try await runAccountCommand(["list"], using: executable) == 0
+    case .openCode:
+      let listed = try await accountResult(["auth", "list"], using: executable)
+      guard listed.status == 0 else { return false }
+      let text = listed.output.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return !text.isEmpty && text != "[]" && !text.contains("no credential") && !text.contains("not logged")
+    case .deepSeek:
+      if let key = ProcessInfo.processInfo.environment["DEEPSEEK_API_KEY"], !key.isEmpty { return true }
+      let config = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".deepseek/config.toml")
+      guard let saved = try? String(contentsOf: config, encoding: .utf8) else { return false }
+      return !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .gemini, .grok, .qwen, .copilot, .mistral:
       // These clients have no sign-in status command.
       _ = try await generate(instruction: "Respond only with OK.", selection: "Connection test",
         using: executable)
@@ -63,11 +115,20 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
 
   func signIn(using executable: URL) async throws {
     guard try await runAccountCommand(loginArgs, using: executable) == 0 else {
-      throw DittoError("Sign-in didn’t finish. Try again.")
+      throw DittoError(
+        self == .ollama
+          ? "Open the Ollama app so its local models are available, then try again."
+          : "Sign-in didn’t finish. Try again.")
     }
   }
 
   private func runAccountCommand(_ arguments: [String], using executable: URL) async throws -> Int32 {
+    try await accountResult(arguments, using: executable, discardOutput: true).status
+  }
+
+  private func accountResult(
+    _ arguments: [String], using executable: URL, discardOutput: Bool = false
+  ) async throws -> (status: Int32, output: String) {
     let process = Process()
     process.executableURL = executable
     process.arguments = arguments
@@ -76,23 +137,39 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     env["PATH"] = Self.searchPath
     process.environment = env
     process.standardInput = FileHandle.nullDevice
-    process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
-    try await run(process, timeout: arguments == loginArgs ? .seconds(300) : .seconds(15))
-    return process.terminationStatus
+    let capture = FileManager.default.temporaryDirectory.appendingPathComponent("Ditto-account-\(UUID())")
+    var handle: FileHandle?
+    if discardOutput {
+      process.standardOutput = FileHandle.nullDevice
+    } else {
+      FileManager.default.createFile(atPath: capture.path, contents: nil)
+      handle = try FileHandle(forWritingTo: capture)
+      process.standardOutput = handle
+    }
+    let expectsLogin = arguments == loginArgs && !opensSignInInTerminal && self != .ollama
+    defer {
+      try? handle?.close()
+      if !discardOutput { try? FileManager.default.removeItem(at: capture) }
+    }
+    try await run(process, timeout: expectsLogin ? .seconds(300) : .seconds(15))
+    try? handle?.close()
+    handle = nil
+    let output = discardOutput ? "" : ((try? String(contentsOf: capture, encoding: .utf8)) ?? "")
+    return (process.terminationStatus, output)
   }
 
-  // Gemini starts sign-in from its interactive terminal menu.
-  @MainActor func openGeminiSignIn(using executable: URL, in terminal: SessionTerminal) async throws {
+  /// Opens the CLI in Terminal so the user can finish an interactive sign-in.
+  @MainActor func openTerminalSignIn(using executable: URL, in terminal: SessionTerminal) async throws {
     func quote(_ value: String) -> String {
       "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
     let script = FileManager.default.temporaryDirectory.appendingPathComponent(
       "AI-Shortcuts-login-\(UUID()).command")
+    let command = ([executable.path] + loginArgs).map(quote).joined(separator: " ")
     let body =
       "#!/bin/sh\nrm -f -- \"$0\"\nexport PATH=" + quote(Self.searchPath)
-      + "\ncd \"$TMPDIR\" || exit 1\nexec "
-      + quote(executable.path) + "\n"
+      + "\ncd \"$TMPDIR\" || exit 1\nexec " + command + "\n"
     try body.write(to: script, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
     do {
@@ -103,14 +180,32 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     }
   }
 
+  /// Flag placed immediately before the session message. Ollama takes the message as its prompt.
+  var sessionPromptFlag: String? {
+    switch self {
+    case .gemini, .qwen: "--prompt-interactive"
+    case .copilot: "-i"
+    case .openCode: "--prompt"
+    case .ollama: nil
+    case .chatGPT, .claude, .grok, .deepSeek, .mistral: "--"
+    }
+  }
+
   func modelArguments(for options: GenerationOptions, in dir: URL) throws -> [String] {
-    var modelArguments: [String] = []
     let model = options.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    if self == .ollama {
+      var run = ["run", model.isEmpty ? "llama3.2" : model, "--nowordwrap"]
+      if let effort = options.effort, !effort.isEmpty { run.append("--think=" + effort) }
+      return run
+    }
+    var modelArguments: [String] = []
     if !model.isEmpty { modelArguments.append("--model=" + model) }
     if let effort = options.effort, !effort.isEmpty {
       switch self {
       case .chatGPT: modelArguments += ["-c", "model_reasoning_effort=" + effort]
       case .claude, .grok: modelArguments += ["--effort", effort]
+      case .copilot: modelArguments += ["--reasoning-effort", effort]
+      case .mistral: modelArguments += ["--thinking", effort]
       case .gemini:
         if Self.geminiChoice(model).efforts.contains(effort) {
           // Gemini 2.5 accepts token budgets. Newer models take named thinking levels.
@@ -127,6 +222,8 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
           try JSONSerialization.data(withJSONObject: ["modelConfigs": ["overrides": [override]]])
             .write(to: folder.appendingPathComponent("settings.json"))
         }
+      case .ollama, .deepSeek, .openCode, .qwen:
+        break
       }
     }
 
@@ -202,6 +299,25 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         "--tools", "", "--deny", "MCPTool", "--no-subagents", "--disable-web-search", "--max-turns",
         "1", "--permission-mode", "dontAsk", "--prompt-file", source.path,
       ] + modelArguments
+    case .deepSeek:
+      process.arguments = ["-p", input] + modelArguments
+      process.standardInput = FileHandle.nullDevice
+    case .openCode:
+      process.arguments = ["run", "--agent", "plan"] + modelArguments + ["--prompt", input]
+      process.standardInput = FileHandle.nullDevice
+    case .qwen:
+      process.arguments = [
+        "--output-format", "text", "--max-tool-calls", "0", "-p",
+        prompt == nil ? "Respond to the supplied text." : "Edit the supplied passage.",
+      ] + modelArguments
+    case .ollama:
+      process.arguments = modelArguments
+    case .copilot:
+      process.arguments = ["-s"] + modelArguments + ["--prompt", input]
+      process.standardInput = FileHandle.nullDevice
+    case .mistral:
+      process.arguments = ["--agent", "plan", "--max-turns", "1"] + modelArguments + ["--prompt", input]
+      process.standardInput = FileHandle.nullDevice
     }
     try await run(process, timeout: .seconds(120))
     guard process.terminationStatus == 0 else {

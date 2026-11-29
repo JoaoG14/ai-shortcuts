@@ -5,8 +5,10 @@ struct EditorView: View {
   @EnvironmentObject var app: AppController
   @Binding var draft: TextAction
   @Binding var message: String
+  var onConnect: (Provider) -> Void = { _ in }
   let onClose: () -> Void
   @State private var monitor: Any?
+  @State private var showingMoreProviders = false
   @State private var loadedCatalog: (provider: Provider, models: [ModelChoice])?
   @State private var deleting = false
   @State private var choosingIcon = false
@@ -60,19 +62,67 @@ struct EditorView: View {
 
       resultSelector
 
-      HStack(alignment: .bottom, spacing: 14) {
+      HStack(alignment: .top, spacing: 14) {
         let provider = draft.provider(default: settings.provider)
-        ActionSelector(title: "Provider",
-          choices: Provider.allCases.filter { settings.configured.contains($0) || $0 == settings.provider }.map(\.sessionName),
-          selection: Binding(
-            get: { draft.preferredProvider?.sessionName ?? "" },
-            set: { name in draft.preferredProvider = Provider.allCases.first { $0.sessionName == name } }
-          ), defaultLabel: settings.provider.map { "Default (\($0.rawValue))" } ?? "Default") {
-            if let provider {
-              ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
+        VStack(alignment: .leading, spacing: 8) {
+          ActionSelector(title: "Provider",
+            choices: Provider.allCases.filter { settings.configured.contains($0) || $0 == settings.provider }.map(\.sessionName),
+            selection: Binding(
+              get: { draft.preferredProvider?.sessionName ?? "" },
+              set: { name in draft.preferredProvider = Provider.allCases.first { $0.sessionName == name } }
+            ), defaultLabel: settings.provider.map { "Default (\($0.rawValue))" } ?? "Default") {
+              if let provider {
+                ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
+              }
             }
+            .frame(width: 204)
+          Button {
+            showingMoreProviders.toggle()
+          } label: {
+            HStack(spacing: 6) {
+              Text("More providers")
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .bold))
+                .rotationEffect(.degrees(showingMoreProviders ? 180 : 0))
+            }
+            .font(.rounded(13, .semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 10).frame(width: 204, height: 32)
+            .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(Rectangle())
           }
-          .frame(width: 204)
+          .buttonStyle(.plain).buttonPointer()
+          .accessibilityLabel("More providers")
+          .popover(isPresented: $showingMoreProviders, arrowEdge: .top) {
+            VStack(spacing: 2) {
+              ForEach(Provider.more) { extra in
+                let selected = draft.preferredProvider == extra
+                Button {
+                  draft.preferredProvider = extra
+                  showingMoreProviders = false
+                  if !settings.configured.contains(extra) && settings.provider != extra {
+                    onConnect(extra)
+                  }
+                } label: {
+                  HStack(spacing: 8) {
+                    ProviderMark(provider: extra).scaleEffect(0.62).frame(width: 22, height: 22)
+                    Text(extra.rawValue).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if selected {
+                      Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                    }
+                  }
+                  .font(.rounded(13, .semibold))
+                  .padding(.horizontal, 8).frame(height: 32)
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).buttonPointer()
+                .accessibilityAddTraits(selected ? .isSelected : [])
+              }
+            }
+            .padding(7).frame(width: 220)
+          }
+        }
         generationFields(for: provider)
       }
 

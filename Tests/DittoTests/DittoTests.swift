@@ -3,6 +3,12 @@ import XCTest
 @testable import Ditto
 
 final class DittoTests: XCTestCase {
+  func testMoreProvidersStayBehindTheDisclosure() {
+    XCTAssertEqual(Provider.featured, [.chatGPT, .claude, .gemini, .grok])
+    XCTAssertEqual(Provider.more, [.deepSeek, .openCode, .qwen, .ollama, .copilot, .mistral])
+    XCTAssertEqual(Set(Provider.featured + Provider.more), Set(Provider.allCases))
+  }
+
   func testPanelStaysInsideTheVisiblePartOfItsSourceWindow() throws {
     let window = CGRect(x: -300, y: 100, width: 700, height: 400)
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
@@ -173,8 +179,21 @@ final class DittoTests: XCTestCase {
       XCTAssertEqual(process.terminationStatus, 0)
       let args = try String(contentsOf: dir.appendingPathComponent("received"), encoding: .utf8)
         .split(separator: "\0").map(String.init)
-      XCTAssertEqual(args, ["--model=demo", provider == .gemini ? "--prompt-interactive" : "--",
-        "Explain\n\nSelected passage:\n" + selection])
+      let message = "Explain\n\nSelected passage:\n" + selection
+      let expected: [String]
+      switch provider {
+      case .gemini, .qwen:
+        expected = ["--model=demo", "--prompt-interactive", message]
+      case .ollama:
+        expected = ["run", "demo", "--nowordwrap", message]
+      case .copilot:
+        expected = ["--model=demo", "-i", message]
+      case .openCode:
+        expected = ["--model=demo", "--prompt", message]
+      case .chatGPT, .claude, .grok, .deepSeek, .mistral:
+        expected = ["--model=demo", "--", message]
+      }
+      XCTAssertEqual(args, expected, provider.rawValue)
       XCTAssertFalse(FileManager.default.fileExists(atPath: launcher.path))
       XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".initial-message").path))
     }
@@ -232,11 +251,31 @@ final class DittoTests: XCTestCase {
     #!/bin/sh
     pwd > "$(dirname "$0")/working"
     printf '%s\\n' "$@" > "$(dirname "$0")/arguments"
-    case "$*" in
-      *--output-last-message*|*" -o "*) while [ "$1" != "-o" ]; do shift; done; cat > "$2" ;;
-      *--prompt-file*) while [ "$1" != "--prompt-file" ]; do shift; done; cat "$2" ;;
-      *) cat ;;
-    esac
+    emit_next() {
+      flag=$1
+      shift
+      while [ "$#" -gt 1 ]; do
+        if [ "$1" = "$flag" ]; then
+          printf '%s' "$2"
+          return 0
+        fi
+        shift
+      done
+      return 1
+    }
+    if printf '%s\\n' "$@" | grep -qx -- '-o'; then
+      while [ "$1" != "-o" ]; do shift; done
+      cat > "$2"
+    elif printf '%s\\n' "$@" | grep -qx -- '--prompt-file'; then
+      while [ "$1" != "--prompt-file" ]; do shift; done
+      cat "$2"
+    elif emit_next --prompt "$@"; then
+      :
+    elif [ "$1" = "-p" ] && [ -n "${2-}" ] && [ "${2#-}" = "$2" ]; then
+      printf '%s' "$2"
+    else
+      cat
+    fi
     """.write(to: tool, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
     let input = "a\n$(echo unsafe); 'quoted' 👋"
@@ -256,11 +295,19 @@ final class DittoTests: XCTestCase {
       _ = try await provider.generate(
         instruction: "polish", selection: input, options: options, using: tool)
       let arguments = try String(contentsOf: argumentsFile, encoding: .utf8)
-      XCTAssertTrue(arguments.contains("--model=custom-model\n"))
+      if provider == .ollama {
+        XCTAssertTrue(arguments.contains("run\ncustom-model\n"), provider.rawValue)
+        XCTAssertFalse(arguments.contains("--model"), provider.rawValue)
+      } else {
+        XCTAssertTrue(arguments.contains("--model=custom-model\n"), provider.rawValue)
+      }
       switch provider {
       case .chatGPT: XCTAssertTrue(arguments.contains("-c\nmodel_reasoning_effort=high\n"))
       case .claude, .grok: XCTAssertTrue(arguments.contains("--effort\nhigh\n"))
-      case .gemini: XCTAssertFalse(arguments.contains("effort"))
+      case .copilot: XCTAssertTrue(arguments.contains("--reasoning-effort\nhigh\n"))
+      case .mistral: XCTAssertTrue(arguments.contains("--thinking\nhigh\n"))
+      case .ollama: XCTAssertTrue(arguments.contains("--think=high\n"))
+      case .gemini, .qwen, .deepSeek, .openCode: XCTAssertFalse(arguments.contains("effort"))
       }
       let work = try String(contentsOf: dir.appendingPathComponent("working"), encoding: .utf8)
         .trimmingCharacters(in: .whitespacesAndNewlines)
