@@ -32,6 +32,12 @@ struct Selection {
     return CFEqual(window, focused)
   }
 
+  var isSecureFieldFocused: Bool {
+    let focus = Self.elementAttribute(AXUIElementCreateApplication(pid), attribute: kAXFocusedUIElementAttribute)
+    return IsSecureEventInputEnabled()
+      || focus.flatMap { Self.attribute($0, kAXSubroleAttribute) as? String } == kAXSecureTextFieldSubrole
+  }
+
   private static func selectedText(in focus: AXUIElement) -> (AXUIElement, String)? {
     if let text = attribute(focus, kAXSelectedTextAttribute) as? String, !text.isEmpty {
       return (focus, text)

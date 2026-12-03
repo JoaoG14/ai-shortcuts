@@ -53,7 +53,7 @@ extension Provider {
     }
   }
 
-  @MainActor func openSession(action: TextAction, selection: String, in terminal: SessionTerminal) async throws {
+  @MainActor func openSession(action: TextAction, selection: String, screenshot: WindowScreenshot? = nil, in terminal: SessionTerminal) async throws {
     guard let executable else { throw DittoError("Install \(tool) and connect it in Settings.") }
     let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
       appropriateFor: nil, create: true)
@@ -62,7 +62,7 @@ extension Provider {
       attributes: [.posixPermissions: 0o700])
     do {
       let launcher = try prepareSession(in: directory, executable: executable, instruction: action.prompt,
-        selection: selection, options: action.generation[self] ?? .init())
+        selection: selection, options: action.generation[self] ?? .init(), screenshot: screenshot)
       try await terminal.open(launcher)
     } catch {
       try? FileManager.default.removeItem(at: directory)
@@ -71,11 +71,21 @@ extension Provider {
   }
 
   func prepareSession(in directory: URL, executable: URL, instruction: String?,
-    selection: String, options: GenerationOptions) throws -> URL {
+    selection: String, options: GenerationOptions, screenshot: WindowScreenshot? = nil) throws -> URL {
     let launcher = directory.appendingPathComponent("AI Shortcuts.command")
     let input = directory.appendingPathComponent(".initial-message")
-    let message = instruction?.nonBlank.map { "\($0)\n\nSelected passage:\n\(selection)" } ?? selection
+    let request = instruction?.nonBlank.map { "\($0)\n\nSelected passage:\n\(selection)" } ?? selection
     var arguments = try modelArguments(for: options, in: directory)
+    var message = screenshot?.addingContext(to: request) ?? request
+    let imageFile = directory.appendingPathComponent(WindowScreenshot.filename)
+    if let data = screenshot?.imageData {
+      try data.write(to: imageFile)
+      if self == .chatGPT {
+        arguments += ["--image", imageFile.path]
+      } else {
+        message += "\nInspect the image in @" + WindowScreenshot.filename + " in this session directory."
+      }
+    }
     if let sessionPromptFlag { arguments.append(sessionPromptFlag) }
 
     // Leave stdin attached to the terminal. Use a file reference for messages too large for argv.
@@ -89,14 +99,19 @@ extension Provider {
     try Data(initial.utf8).write(to: input)
     func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     let command = ([executable.path] + arguments).map(quote).joined(separator: " ")
+    // Keep the image readable for the interactive session, then remove it when the CLI exits.
+    let hasImage = screenshot?.imageData != nil
+    let cleanup = hasImage ? "trap '/bin/rm -f \(WindowScreenshot.filename)' EXIT" : ""
+    let launch = hasImage ? command : "exec " + command
     let script = """
       #!/bin/sh
       set -eu
       cd \(quote(directory.path))
+      \(cleanup)
       export PATH=\(quote(Self.searchPath))
       message=$(/bin/cat .initial-message && printf .)
       /bin/rm -f .initial-message "$0"
-      exec \(command) "${message%.}"
+      \(launch) "${message%.}"
       """
     try Data(script.utf8).write(to: launcher)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)

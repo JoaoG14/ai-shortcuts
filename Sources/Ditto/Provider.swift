@@ -232,24 +232,38 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
 
   func generate(
     instruction: String?, selection: String, options: GenerationOptions = .init(),
-    using command: URL? = nil
+    screenshot: WindowScreenshot? = nil, using command: URL? = nil
   ) async throws -> String {
     guard let executable = command ?? executable else {
       throw DittoError("Install \(tool) and sign in through Settings.")
     }
     let prompt = instruction?.nonBlank
     let request = prompt.map { "Editing instruction: \($0)\n\nSelected passage:\n\(selection)" } ?? selection
+    let contextualRequest = screenshot?.addingContext(to: request) ?? request
     let input = """
       You are AI Shortcuts, a text editor. Return only the requested text without commentary.
-      Work only from the supplied passage. Do not use tools, browse, or perform external actions.
-      \(request)
+      Work only from the supplied material. Do not use tools, browse, or perform external actions.
+      \(contextualRequest)
       """
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Ditto-\(UUID())")
     try FileManager.default.createDirectory(
       at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: dir) }
     let source = dir.appendingPathComponent("input")
-    try Data(input.utf8).write(to: source)
+    let image = screenshot?.imageData
+    let imageFile = dir.appendingPathComponent(WindowScreenshot.filename)
+    if let image, self == .claude {
+      // Claude accepts image blocks through its newline-delimited JSON input.
+      let blocks: [[String: Any]] = [
+        ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": image.base64EncodedString()]],
+        ["type": "text", "text": input],
+      ]
+      let envelope: [String: Any] = ["type": "user", "message": ["role": "user", "content": blocks]]
+      try (JSONSerialization.data(withJSONObject: envelope) + Data([10])).write(to: source)
+    } else {
+      try image?.write(to: imageFile)
+      try Data(input.utf8).write(to: source)
+    }
     let final = dir.appendingPathComponent("reply")
     let out = dir.appendingPathComponent("output")
     let err = dir.appendingPathComponent("error")
@@ -274,25 +288,27 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     process.standardError = stderr
     let modelArguments = try modelArguments(for: options, in: dir)
 
+    let editCommand = prompt == nil ? "Respond to the supplied text." : "Edit the supplied passage."
+    let filePrompt = image == nil ? editCommand : editCommand + " Use @" + WindowScreenshot.filename + " as visual context."
     switch self {
     case .chatGPT:
       process.arguments = [
         "-a", "never", "exec", "--ignore-user-config", "--disable", "shell_tool", "--disable",
         "unified_exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-o",
         final.path,
-      ] + modelArguments + ["-"]
+      ] + modelArguments + (image == nil ? [] : ["--image", imageFile.path]) + ["-"]
     case .claude:
       process.arguments = [
         "-p", "--tools", "", "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
-        "--setting-sources", "", "--no-session-persistence", "--output-format", "text",
-      ] + modelArguments
+        "--setting-sources", "", "--no-session-persistence",
+      ] + (image == nil ? ["--output-format", "text"] : ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]) + modelArguments
     case .gemini:
       let policy = dir.appendingPathComponent("policy.toml")
       try "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\n".write(
         to: policy, atomically: true, encoding: .utf8)
       process.arguments = [
         "--policy", policy.path, "--extensions", "none", "--output-format", "text", "-p",
-        prompt == nil ? "Respond to the supplied text." : "Edit the supplied passage.",
+        filePrompt,
       ] + modelArguments
     case .grok:
       process.arguments = [
@@ -303,12 +319,13 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       process.arguments = ["-p", input] + modelArguments
       process.standardInput = FileHandle.nullDevice
     case .openCode:
-      process.arguments = ["run", "--agent", "plan"] + modelArguments + ["--prompt", input]
+      process.arguments = ["run", "--agent", "plan"] + modelArguments
+        + (image == nil ? ["--prompt", input] : ["--file", imageFile.path, "--", input])
       process.standardInput = FileHandle.nullDevice
     case .qwen:
       process.arguments = [
         "--output-format", "text", "--max-tool-calls", "0", "-p",
-        prompt == nil ? "Respond to the supplied text." : "Edit the supplied passage.",
+        filePrompt,
       ] + modelArguments
     case .ollama:
       process.arguments = modelArguments
@@ -325,8 +342,21 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         "\(rawValue) could not finish (exit \(process.terminationStatus)). Check \(tool) sign-in, version and usage limits in Terminal."
       )
     }
-    let reply = try String(contentsOf: self == .chatGPT ? final : out, encoding: .utf8)
+    let output = try String(contentsOf: self == .chatGPT ? final : out, encoding: .utf8)
       .trimmingCharacters(in: .whitespacesAndNewlines)
+    let reply: String
+    if self == .claude, image != nil {
+      struct Event: Decodable { var type: String; var result: String?; var is_error: Bool? }
+      let event = output.split(separator: "\n").reversed().lazy.compactMap {
+        try? JSONDecoder().decode(Event.self, from: Data($0.utf8))
+      }.first { $0.type == "result" }
+      guard let event, event.is_error != true, let text = event.result else {
+        throw DittoError("Claude couldn’t complete the image request.")
+      }
+      reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    } else {
+      reply = output
+    }
     guard !reply.isEmpty else { throw DittoError("\(rawValue) returned an empty response.") }
     return reply
   }

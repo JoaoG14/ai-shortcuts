@@ -111,6 +111,7 @@ struct TextAction: Identifiable, Codable, Equatable {
   var tint: Int
   var shortcut: BindingKey?
   var result: ActionResult = .replace
+  var includeScreenshot = false
   var showCopiedResult = false
   var preferredProvider: Provider?
 
@@ -185,6 +186,7 @@ extension TextAction {
         ?? (legacy.decodeIfPresent(String.self, forKey: .output) != "Todoist task")
       result = replace ? .replace : .copy
     }
+    includeScreenshot = try values.decodeIfPresent(Bool.self, forKey: .includeScreenshot) ?? false
     showCopiedResult = try values.decodeIfPresent(Bool.self, forKey: .showCopiedResult) ?? false
     preferredProvider = try values.decodeIfPresent(Provider.self, forKey: .preferredProvider)
     if preferredProvider == nil && result == .session {

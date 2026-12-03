@@ -53,7 +53,14 @@ struct EditorView: View {
       }
 
       VStack(alignment: .leading, spacing: 7) {
-        fieldLabel("Prompt (optional)")
+        HStack {
+          fieldLabel("Prompt (optional)")
+          Spacer()
+          let image = draft.provider(default: settings.provider)?.sendsScreenshotImage ?? true
+          Toggle(image ? "Include window screenshot" : "Include screenshot text", isOn: $draft.includeScreenshot)
+            .toggleStyle(.checkbox).font(.rounded(13)).buttonPointer()
+            .help(image ? "Send the active window with this action." : "Read visible text on this Mac and send it with this action.")
+        }
         TextEditor(text: Binding(get: { draft.prompt ?? "" }, set: { draft.prompt = $0 })).font(.system(size: 14))
           .focused($focusedField, equals: .prompt).accessibilityLabel("Prompt (optional)")
           .scrollIndicators(.never).scrollContentBackground(.hidden).padding(9)

@@ -204,6 +204,7 @@ private final class DittoWindow: NSWindow {
       errorPanel("Bring the app with your selection to the front.")
       return
     }
+    let screenshotSource = selected.includeScreenshot ? SourceWindow.frontmost(in: sourceApp.processIdentifier) : nil
     request = Task {
       do {
         let selection: Selection
@@ -224,12 +225,20 @@ private final class DittoWindow: NSWindow {
         guard settings.configured.contains(provider) || settings.provider == provider else {
           throw DittoError("Reconnect \(provider.rawValue) in Settings to run this action.")
         }
+        var screenshot: WindowScreenshot?
+        if selected.includeScreenshot {
+          guard let source = screenshotSource else { throw DittoError("Bring the window you want to capture to the front.") }
+          screenshot = try await WindowScreenshot.capture(source: source, selection: selection, for: provider)
+          try Task.checkCancellation()
+          if selection.draft != nil && !selection.cursorStillCurrent { return }
+        }
         if selected.result == .session {
-          try await provider.openSession(action: selected, selection: selection.text, in: settings.terminal.availableOrDefault)
+          try await provider.openSession(action: selected, selection: selection.text, screenshot: screenshot, in: settings.terminal.availableOrDefault)
           if !Task.isCancelled { indicator?.show(.done("Session opened")) }
           return
         }
-        guard let source = SourceWindow.frontmost(in: selection.pid) else {
+        guard let source = SourceWindow.frontmost(in: selection.pid),
+          screenshotSource == nil || source.number == screenshotSource?.number else {
           throw DittoError("Bring the window with your selected text to the front and try again.")
         }
         sourceWindow = source
@@ -242,7 +251,7 @@ private final class DittoWindow: NSWindow {
         let result = try await provider.generate(
           instruction: selection.draft == nil ? selected.prompt : nil,
           selection: try selection.draft?.prompt(instruction: selected.prompt) ?? selection.text,
-          options: selected.generation[provider] ?? .init())
+          options: selected.generation[provider] ?? .init(), screenshot: screenshot)
         try Task.checkCancellation()
         if selection.draft != nil {
           guard currentSource(for: selection) != nil, selection.cursorStillCurrent else {
@@ -281,7 +290,7 @@ private final class DittoWindow: NSWindow {
       } catch {
         if !Task.isCancelled {
           awaitingInsertion = false
-          errorPanel(error.localizedDescription)
+          errorPanel(error.localizedDescription, screenPermission: error is ScreenRecordingPermissionError)
         }
       }
     }
@@ -360,7 +369,7 @@ private final class DittoWindow: NSWindow {
       panel.order(.above, relativeTo: current.number)
     }
   }
-  private func errorPanel(_ message: String, result: String? = nil, action: TextAction? = nil) {
+  private func errorPanel(_ message: String, result: String? = nil, action: TextAction? = nil, screenPermission: Bool = false) {
     indicator?.show(.failed(message))
     present(
       VStack(alignment: .leading, spacing: 14) {
@@ -373,6 +382,11 @@ private final class DittoWindow: NSWindow {
                 self.closePanel()
                 self.indicator?.show(.done("Result copied"))
               } catch { self.errorPanel(error.localizedDescription, result: result, action: action) }
+            }.buttonPointer()
+          } else if screenPermission {
+            Button("Open System Settings") {
+              self.closePanel()
+              NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             }.buttonPointer()
           } else {
             Button("Open AI Shortcuts") {

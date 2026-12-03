@@ -59,6 +59,7 @@ final class DittoTests: XCTestCase {
     var actions = TextAction.defaults
     actions[0].generation[.chatGPT] = GenerationOptions(model: "gpt-6.2-sol", effort: "low")
     actions[0].showCopiedResult = true
+    actions[0].includeScreenshot = true
     actions[1].result = .session
     actions[1].preferredProvider = .claude
     XCTAssertEqual(actions[1].provider(default: .chatGPT), .claude)
@@ -92,6 +93,7 @@ final class DittoTests: XCTestCase {
     legacy.removeValue(forKey: "result")
     legacy.removeValue(forKey: "generation")
     legacy.removeValue(forKey: "showCopiedResult")
+    legacy.removeValue(forKey: "includeScreenshot")
     for (output, replacesText) in [("Replace text", true), ("Todoist task", false)] {
       legacy["output"] = output
       action.result = replacesText ? .replace : .copy
@@ -208,6 +210,55 @@ final class DittoTests: XCTestCase {
       let action = try JSONDecoder().decode(TextAction.self, from: JSONSerialization.data(withJSONObject: data))
       XCTAssertEqual(action.prompt, (value as? String)?.nonBlank)
     }
+  }
+
+  func testScreenshotInTerminalSessionIsAvailableUntilExit() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Session with space " + UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tool = dir.appendingPathComponent("fixture")
+    try """
+      #!/bin/sh
+      set -eu
+      test "$1" = "--image"
+      test "$(cat "$2")" = "sample image"
+      test "$3" = "--"
+      """.write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    let launcher = try Provider.chatGPT.prepareSession(in: dir, executable: tool, instruction: nil,
+      selection: "Draft", options: .init(), screenshot: .image(Data("sample image".utf8)))
+    let process = Process()
+    process.executableURL = launcher
+    try process.run()
+    process.waitUntilExit()
+    XCTAssertEqual(process.terminationStatus, 0)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(WindowScreenshot.filename).path))
+  }
+
+  func testClaudeImageInputAndStructuredCompletion() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tool = dir.appendingPathComponent("fixture")
+    try """
+      #!/bin/sh
+      cat > "$(dirname "$0")/request"
+      echo '{"type":"assistant"}'
+      echo '{"type":"result","result":"Completed.","is_error":false}'
+      """.write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    let image = Data([1, 2, 3])
+    let result = try await Provider.claude.generate(instruction: "Edit", selection: "Sample",
+      screenshot: .image(image), using: tool)
+    XCTAssertEqual(result, "Completed.")
+    let data = try Data(contentsOf: dir.appendingPathComponent("request"))
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let message = try XCTUnwrap(object["message"] as? [String: Any])
+    let blocks = try XCTUnwrap(message["content"] as? [[String: Any]])
+    let source = try XCTUnwrap(blocks.first?["source"] as? [String: String])
+    XCTAssertEqual(source["media_type"], "image/jpeg")
+    XCTAssertEqual(source["data"], image.base64EncodedString())
+    XCTAssertTrue((blocks.last?["text"] as? String)?.contains("Sample") == true)
   }
 
   func testSessionLauncherPassesSelectionAsOneLiteralArgument() throws {
