@@ -139,6 +139,38 @@ final class DittoTests: XCTestCase {
     XCTAssertFalse(Settings(preferences: preferences).showShortcutToasts)
   }
 
+  func testDraggedActionLandsInTheNearestSlotAndOthersOpenAGap() {
+    let stride: CGFloat = 71
+    XCTAssertEqual(ActionReorder.destination(from: 1, translation: 30, stride: stride, count: 5), 1)
+    XCTAssertEqual(ActionReorder.destination(from: 1, translation: 40, stride: stride, count: 5), 2)
+    XCTAssertEqual(ActionReorder.destination(from: 1, translation: -60, stride: stride, count: 5), 0)
+    XCTAssertEqual(ActionReorder.destination(from: 3, translation: 900, stride: stride, count: 5), 4)
+    XCTAssertEqual(ActionReorder.destination(from: 3, translation: -900, stride: stride, count: 5), 0)
+    XCTAssertEqual((0..<5).map { ActionReorder.shift(row: $0, from: 1, to: 3, stride: stride) },
+                   [0, 0, -stride, -stride, 0])
+    XCTAssertEqual((0..<5).map { ActionReorder.shift(row: $0, from: 3, to: 0, stride: stride) },
+                   [stride, stride, stride, 0, 0])
+    XCTAssertEqual(ActionReorder.clamp(translation: 100, index: 0, count: 3, stride: stride), 100)
+    let pastEnd = ActionReorder.clamp(translation: 400, index: 0, count: 3, stride: stride)
+    XCTAssertGreaterThan(pastEnd, 142)
+    XCTAssertLessThan(pastEnd, 142 + 24)
+    XCTAssertLessThan(ActionReorder.clamp(translation: -400, index: 0, count: 3, stride: stride), 0)
+    XCTAssertGreaterThan(ActionReorder.clamp(translation: -400, index: 0, count: 3, stride: stride), -24)
+  }
+
+  func testReorderedActionsPersist() throws {
+    let suite = UUID().uuidString
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let settings = Settings(preferences: preferences)
+    let ids = settings.actions.map(\.id)
+    settings.actions.move(from: 0, to: 2)
+    XCTAssertEqual(Settings(preferences: preferences).actions.map(\.id), [ids[1], ids[2], ids[0]] + ids.dropFirst(3))
+    settings.actions.move(from: 2, to: 2)
+    settings.actions.move(from: 0, to: 99)
+    XCTAssertEqual(Settings(preferences: preferences).actions.map(\.id), [ids[1], ids[2], ids[0]] + ids.dropFirst(3))
+  }
+
   func testShortcutConflictsOnlyWithinTheSameSelectionContext() {
     var first = TextAction.blank
     first.shortcut = .chord(1, "S")

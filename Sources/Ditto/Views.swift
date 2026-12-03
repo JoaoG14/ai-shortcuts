@@ -76,6 +76,8 @@ extension View {
 
 struct RootView: View {
   static let windowSize = CGSize(width: 760, height: 680)
+  /// Clip margin beside the list so a dragged row's card and shadow aren't cut off.
+  private static let liftRoom: CGFloat = 24
   @EnvironmentObject var settings: Settings
   @EnvironmentObject var app: AppController
   @Environment(\.colorScheme) private var scheme
@@ -287,24 +289,9 @@ struct RootView: View {
       ScrollView {
         VStack(spacing: 0) {
           if !settingsOpen {
-            ForEach(settings.actions) { action in
-              Button {
-                draft = action
-                editing = true
-              } label: {
-                HStack(spacing: 13) {
-                  ActionIcon(action: action)
-                  Text(action.displayName(default: settings.provider)).font(.rounded(16))
-                  Spacer()
-                  HStack(spacing: 21) {
-                    if let shortcut = action.shortcut { ShortcutKeycaps(shortcut: shortcut) }
-                    else { Text("Set shortcut").font(.caption).foregroundStyle(.secondary) }
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                      .frame(width: 13)
-                  }
-                }.padding(.trailing, 20).frame(height: 70).contentShape(Rectangle())
-              }.buttonStyle(.plain).buttonPointer()
-              if action.id != settings.actions.last?.id { Divider() }
+            ActionList(actions: $settings.actions, provider: settings.provider) { action in
+              draft = action
+              editing = true
             }
           } else {
             VStack(alignment: .leading, spacing: 0) {
@@ -360,6 +347,7 @@ struct RootView: View {
         } action: { height in
           if !settingsOpen { actionFadeHeight = height }
         }
+        .padding(.horizontal, Self.liftRoom)
       }
       .overlay(alignment: .bottom) {
         if !settingsOpen {
@@ -367,7 +355,8 @@ struct RootView: View {
           LinearGradient(colors: [background.opacity(0), background],
             startPoint: .top, endPoint: .bottom)
             .frame(height: actionFadeHeight)
-            .padding(.trailing, 16)
+            .padding(.leading, Self.liftRoom)
+            .padding(.trailing, Self.liftRoom + 16)
             .allowsHitTesting(false).accessibilityHidden(true)
         }
       }
@@ -375,6 +364,7 @@ struct RootView: View {
       .transition(.opacity.combined(with: .offset(x: settingsOpen ? 14 : -14)))
     }
     .clipped()
+    .padding(.horizontal, -Self.liftRoom)
     .animation(pageAnimation, value: settingsOpen)
   }
 
