@@ -75,7 +75,7 @@ extension View {
 }
 
 struct RootView: View {
-  static let windowSize = CGSize(width: 640, height: 565)
+  static let windowSize = CGSize(width: 640, height: 680)
   @EnvironmentObject var settings: Settings
   @EnvironmentObject var app: AppController
   @Environment(\.colorScheme) private var scheme
