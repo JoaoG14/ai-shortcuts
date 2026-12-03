@@ -75,7 +75,7 @@ extension View {
 }
 
 struct RootView: View {
-  static let windowSize = CGSize(width: 640, height: 680)
+  static let windowSize = CGSize(width: 760, height: 680)
   @EnvironmentObject var settings: Settings
   @EnvironmentObject var app: AppController
   @Environment(\.colorScheme) private var scheme
@@ -178,7 +178,7 @@ struct RootView: View {
         .animation(pageAnimation, value: editing)
         .animation(pageAnimation, value: app.showingSettings)
       }
-      .frame(maxWidth: 500)
+      .padding(.horizontal, 60)
       .padding(.top, 8)
     }
   }
