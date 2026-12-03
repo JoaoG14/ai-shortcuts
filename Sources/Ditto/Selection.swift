@@ -9,7 +9,7 @@ struct Selection {
   let text: String
   let canReplace: Bool
   let range: CFRange?
-  let anchor: NSPoint
+  private let markerRange: CFTypeRef?
 
   static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -62,6 +62,10 @@ struct Selection {
     }
     let pid = app.processIdentifier
     let application = AXUIElementCreateApplication(pid)
+    // Electron loads character positions asynchronously when an accessibility client requests them.
+    if attribute(application, "AXManualAccessibility") as? Bool == false {
+      AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
     let focus = elementAttribute(application, attribute: kAXFocusedUIElementAttribute)
     guard !IsSecureEventInputEnabled(),
       focus.flatMap({ attribute($0, kAXSubroleAttribute) as? String }) != kAXSecureTextFieldSubrole
@@ -69,10 +73,9 @@ struct Selection {
     if let focus, let selection = accessibilitySelection(in: focus, pid: pid) { return selection }
 
     let window = elementAttribute(application, attribute: kAXFocusedWindowAttribute)
-    let anchor = NSEvent.mouseLocation
     let text = try await copySelectedText(from: app)
     return Self(element: focus ?? application, pid: pid, window: window, text: text,
-      canReplace: false, range: nil, anchor: anchor)
+      canReplace: false, range: nil, markerRange: nil)
   }
 
   // Some browsers and canvas editors only expose their selection through Copy.
@@ -129,24 +132,11 @@ struct Selection {
   private static func accessibilitySelection(in focus: AXUIElement, pid: pid_t) -> Self? {
     guard let (item, text) = selectedText(in: focus) else { return nil }
     var range: CFRange?
-    var anchor = NSEvent.mouseLocation
     if let raw = attribute(item, kAXSelectedTextRangeAttribute),
       CFGetTypeID(raw) == AXValueGetTypeID()
     {
       var r = CFRange()
       if AXValueGetValue(raw as! AXValue, .cfRange, &r) { range = r }
-      var bounds: CFTypeRef?
-      if AXUIElementCopyParameterizedAttributeValue(
-        item, kAXBoundsForRangeParameterizedAttribute as CFString, raw, &bounds) == .success,
-        let bounds, CFGetTypeID(bounds) == AXValueGetTypeID()
-      {
-        var rect = CGRect.zero
-        if AXValueGetValue(bounds as! AXValue, .cgRect, &rect), !rect.isEmpty,
-          let primary = NSScreen.screens.first
-        {
-          anchor = NSPoint(x: rect.minX, y: primary.frame.maxY - rect.minY)
-        }
-      }
     }
     let focusedWindow = elementAttribute(AXUIElementCreateApplication(pid),
       attribute: kAXFocusedWindowAttribute)
@@ -154,8 +144,47 @@ struct Selection {
     let canReplace = range != nil && AXUIElementIsAttributeSettable(item,
       kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
     return Self(element: item, pid: pid, window: focusedWindow, text: text,
-      canReplace: canReplace, range: range, anchor: anchor)
+      canReplace: canReplace, range: range, markerRange: attribute(item, "AXSelectedTextMarkerRange"))
   }
+
+  // Resolve the original range in the editor's current layout, including after a scroll.
+  var screenBounds: NSRect? {
+    if let markerRange, let rect = bounds(for: markerRange, using: "AXBoundsForTextMarkerRange") {
+      return rect
+    }
+    if var range, let value = AXValueCreate(.cfRange, &range),
+      let rect = bounds(for: value, using: kAXBoundsForRangeParameterizedAttribute) {
+      return rect
+    }
+    // While the editor loads character positions, the text run can already have a frame.
+    if let markerRange, CFGetTypeID(markerRange) == AXTextMarkerRangeGetTypeID() {
+      let start = AXTextMarkerRangeCopyStartMarker(markerRange as! AXTextMarkerRange)
+      var run: CFTypeRef?
+      if AXUIElementCopyParameterizedAttributeValue(element, "AXUIElementForTextMarker" as CFString,
+        start, &run) == .success, let run, CFGetTypeID(run) == AXUIElementGetTypeID(),
+        let rect = Self.screenRect(Self.attribute(run as! AXUIElement, "AXFrame")) {
+        return rect
+      }
+    }
+    return Self.screenRect(Self.attribute(element, "AXFrame"))
+  }
+
+  private func bounds(for range: CFTypeRef, using key: String) -> NSRect? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyParameterizedAttributeValue(element, key as CFString, range, &value) == .success
+    else { return nil }
+    return Self.screenRect(value)
+  }
+
+  private static func screenRect(_ value: CFTypeRef?) -> NSRect? {
+    var rect = CGRect.zero
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
+      AXValueGetValue(value as! AXValue, .cgRect, &rect), !rect.isEmpty, !rect.isInfinite,
+      let primary = NSScreen.screens.first else { return nil }
+    rect.origin.y = primary.frame.maxY - rect.maxY
+    return rect
+  }
+
   private func stillEditable() throws -> Bool {
     guard !IsSecureEventInputEnabled(), isSourceWindowFocused,
       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,

@@ -29,14 +29,21 @@ struct SourceWindow {
     return info?.isEmpty == false
   }
 
-  static func panelFrame(size: NSSize, anchor: NSPoint, current: NSRect, visible: NSRect) -> NSRect? {
+  static func panelFrame(size: NSSize, selection: NSRect?, current: NSRect, visible: NSRect) -> NSRect? {
     let area = current.intersection(visible)
     guard !area.isEmpty else { return nil }
     let width = min(size.width, area.width)
     let height = min(size.height, area.height)
     let dx = min(6, (area.width - width) / 2)
     let dy = min(6, (area.height - height) / 2)
-    return NSRect(x: min(max(anchor.x, area.minX + dx), area.maxX - width - dx),
-      y: min(max(anchor.y + 8, area.minY + dy), area.maxY - height - dy), width: width, height: height)
+    let x = (selection?.midX ?? area.midX) - width / 2
+    var y = area.midY - height / 2
+    if let selection {
+      let above = selection.maxY + 8
+      let below = selection.minY - 8 - height
+      y = above + height <= area.maxY - dy || below < area.minY + dy ? above : below
+    }
+    return NSRect(x: min(max(x, area.minX + dx), area.maxX - width - dx),
+      y: min(max(y, area.minY + dy), area.maxY - height - dy), width: width, height: height)
   }
 }

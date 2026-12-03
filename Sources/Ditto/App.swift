@@ -295,12 +295,12 @@ private final class DittoWindow: NSWindow {
       if !sourceWindow.exists { closePanel() }
       return
     }
-    let anchor = NSPoint(x: target.anchor.x + current.frame.minX - sourceWindow.frame.minX,
-      y: target.anchor.y + current.frame.maxY - sourceWindow.frame.maxY)
+    let bounds = target.screenBounds
+    let anchor = NSPoint(x: bounds?.midX ?? current.frame.midX, y: bounds?.midY ?? current.frame.midY)
     let screens = NSScreen.screens.filter { $0.visibleFrame.intersects(current.frame) }
     let screen = screens.first { $0.frame.contains(anchor) } ?? screens.first
     guard let screen,
-      let rect = SourceWindow.panelFrame(size: panelSize, anchor: anchor,
+      let rect = SourceWindow.panelFrame(size: panelSize, selection: bounds,
         current: current.frame, visible: screen.visibleFrame)
     else { panel.orderOut(nil); return }
     if panel.frame != rect { panel.setFrame(rect, display: true) }
@@ -341,7 +341,8 @@ private final class DittoWindow: NSWindow {
       throw DittoError("Couldn’t copy the result to the clipboard.")
     }
     if let action, action.showCopiedResult {
-      resultWindow.show(result, title: action.name, near: target?.anchor)
+      let anchor = target?.screenBounds.map { NSPoint(x: $0.minX, y: $0.maxY) }
+      resultWindow.show(result, title: action.name, near: anchor)
     }
   }
 }

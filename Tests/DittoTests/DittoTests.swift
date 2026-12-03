@@ -9,14 +9,26 @@ final class DittoTests: XCTestCase {
     XCTAssertEqual(Set(Provider.featured + Provider.more), Set(Provider.allCases))
   }
 
+  func testPanelCentersOverTheSelectionAndMovesBelowItAtTheTop() {
+    let area = CGRect(x: 100, y: 100, width: 600, height: 400)
+    let size = CGSize(width: 170, height: 32)
+    let text = CGRect(x: 300, y: 200, width: 80, height: 18)
+    XCTAssertEqual(SourceWindow.panelFrame(size: size, selection: text, current: area, visible: area),
+      CGRect(x: 255, y: 226, width: 170, height: 32))
+    XCTAssertEqual(SourceWindow.panelFrame(size: size, selection: text.offsetBy(dx: 0, dy: 278),
+      current: area, visible: area), CGRect(x: 255, y: 438, width: 170, height: 32))
+    XCTAssertEqual(SourceWindow.panelFrame(size: size, selection: nil, current: area, visible: area),
+      CGRect(x: 315, y: 284, width: 170, height: 32))
+  }
+
   func testPanelStaysInsideTheVisiblePartOfItsSourceWindow() throws {
     let window = CGRect(x: -300, y: 100, width: 700, height: 400)
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
     let size = CGSize(width: 110, height: 32)
     let frame = try XCTUnwrap(SourceWindow.panelFrame(size: size,
-      anchor: CGPoint(x: -240, y: 510), current: window, visible: screen))
+      selection: CGRect(x: -250, y: 540, width: 20, height: 18), current: window, visible: screen))
     XCTAssertEqual(frame, CGRect(x: 6, y: 462, width: 110, height: 32))
-    XCTAssertNil(SourceWindow.panelFrame(size: size, anchor: .zero,
+    XCTAssertNil(SourceWindow.panelFrame(size: size, selection: nil,
       current: window.offsetBy(dx: -1000, dy: 0), visible: screen))
   }
 
