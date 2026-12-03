@@ -12,7 +12,7 @@ private final class MenuBarSpinner: NSProgressIndicator {
 @MainActor final class MenuBarIndicator {
   private let button: NSStatusBarButton
   private let idleIcon: NSImage? = {
-    let url = Bundle.module.url(forResource: "ArrowLoop", withExtension: "svg", subdirectory: "Marks")
+    let url = Bundle.module.url(forResource: "ControlKey", withExtension: "svg", subdirectory: "Marks")
     let image = url.flatMap(NSImage.init(contentsOf:))
     image?.isTemplate = true
     return image
