@@ -3,17 +3,17 @@
     {
       "value": {
         "linear-gradient": [
-          "srgb:0.06667,0.06667,0.07843,1.00000",
-          "srgb:0.03529,0.03529,0.04314,1.00000"
+          "srgb:0.12941,0.55294,0.92157,1.00000",
+          "srgb:0.01569,0.30196,0.68627,1.00000"
         ],
         "orientation": {
           "start": {
-            "x": 0.25,
+            "x": 0,
             "y": 0
           },
           "stop": {
-            "x": 0.65,
-            "y": 0.8
+            "x": 0.92,
+            "y": 1
           }
         }
       }
@@ -22,17 +22,17 @@
       "appearance": "dark",
       "value": {
         "linear-gradient": [
-          "srgb:0.06667,0.06667,0.07843,1.00000",
-          "srgb:0.03529,0.03529,0.04314,1.00000"
+          "srgb:0.12941,0.55294,0.92157,1.00000",
+          "srgb:0.01569,0.30196,0.68627,1.00000"
         ],
         "orientation": {
           "start": {
-            "x": 0.25,
+            "x": 0,
             "y": 0
           },
           "stop": {
-            "x": 0.65,
-            "y": 0.8
+            "x": 0.92,
+            "y": 1
           }
         }
       }
@@ -42,22 +42,9 @@
     {
       "layers": [
         {
-          "image-name": "Loop.svg",
-          "name": "Arrow loop",
-          "glass": false,
-          "fill-specializations": [
-            {
-              "value": {
-                "solid": "srgb:0.87059,0.87059,0.87059,1.00000"
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "solid": "srgb:0.87059,0.87059,0.87059,1.00000"
-              }
-            }
-          ]
+          "image-name": "InlineShortcut.svg",
+          "name": "Inline shortcut",
+          "glass": false
         }
       ],
       "shadow": {
