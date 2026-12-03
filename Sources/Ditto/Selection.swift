@@ -85,15 +85,7 @@ struct Selection {
     defer { copying = false }
     let board = NSPasteboard.general
     let original = board.changeCount
-    let previous = try (board.pasteboardItems ?? []).map { item in
-      let snapshot = NSPasteboardItem()
-      for type in item.types {
-        guard let data = item.data(forType: type), snapshot.setData(data, forType: type) else {
-          throw DittoError("Couldn’t preserve the clipboard to read this selection.")
-        }
-      }
-      return snapshot
-    }
+    let previous = try snapshot(of: board)
     guard board.changeCount == original, app.isActive,
       let down = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true),
       let up = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: false)
@@ -120,6 +112,18 @@ struct Selection {
       break
     }
     throw DittoError("This app didn’t copy any selected text.")
+  }
+
+  private static func snapshot(of board: NSPasteboard) throws -> [NSPasteboardItem] {
+    try (board.pasteboardItems ?? []).map { item in
+      let snapshot = NSPasteboardItem()
+      for type in item.types {
+        guard let data = item.data(forType: type), snapshot.setData(data, forType: type) else {
+          throw DittoError("Couldn’t preserve the clipboard.")
+        }
+      }
+      return snapshot
+    }
   }
 
   private static func accessibilitySelection(in focus: AXUIElement, pid: pid_t) -> Self? {
@@ -152,9 +156,9 @@ struct Selection {
     return Self(element: item, pid: pid, window: focusedWindow, text: text,
       canReplace: canReplace, range: range, anchor: anchor)
   }
-  func replaceIfEditable(with result: String) async throws -> Bool {
-    guard canReplace else { return false }
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+  private func stillEditable() throws -> Bool {
+    guard !IsSecureEventInputEnabled(), isSourceWindowFocused,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       let focus = Self.elementAttribute(AXUIElementCreateApplication(pid), attribute: kAXFocusedUIElementAttribute),
       let current = Self.accessibilitySelection(in: focus, pid: pid), CFEqual(element, current.element),
       text == current.text,
@@ -162,18 +166,60 @@ struct Selection {
     else {
       throw DittoError("The original selection is no longer available.")
     }
-    guard current.canReplace else { return false }
+    return current.canReplace
+  }
+
+  @MainActor func replaceIfEditable(with result: String) async throws -> Bool {
+    guard canReplace, try stillEditable() else { return false }
     switch AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, result as CFString) {
     case .success:
       // Some web views accept the write but leave the original selection untouched.
       guard result != text, Self.attribute(element, kAXSelectedTextAttribute) as? String == text
       else { return true }
       try await Task.sleep(for: .milliseconds(100))
-      return Self.attribute(element, kAXSelectedTextAttribute) as? String != text
-    case .attributeUnsupported, .notImplemented: return false
+      if Self.attribute(element, kAXSelectedTextAttribute) as? String != text { return true }
+    case .attributeUnsupported, .notImplemented: break
     default:
       throw DittoError("This app couldn’t replace the selected text.")
     }
+    return try await pasteIfEditable(result)
+  }
+
+  @MainActor private func pasteIfEditable(_ result: String) async throws -> Bool {
+    // A Chromium composer can expose a writable selection while applying edits only through Paste.
+    guard let role = Self.attribute(element, kAXRoleAttribute) as? String,
+      [kAXTextAreaRole, kAXTextFieldRole].contains(role),
+      let value = Self.attribute(element, kAXValueAttribute) as? String, let range,
+      let selected = Range(NSRange(location: range.location, length: range.length), in: value),
+      value[selected] == text,
+      let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
+      let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false)
+    else { return false }
+    let expected = value.replacingCharacters(in: selected, with: result)
+    let board = NSPasteboard.general
+    let original = board.changeCount
+    let previous = try Self.snapshot(of: board)
+    try Task.checkCancellation()
+    guard try stillEditable(), board.changeCount == original else { return false }
+    var ownedChange = board.clearContents()
+    defer {
+      if board.changeCount == ownedChange {
+        board.clearContents()
+        if !previous.isEmpty { board.writeObjects(previous) }
+      }
+    }
+    guard board.setString(result, forType: .string) else { throw DittoError("Couldn’t paste the result.") }
+    ownedChange = board.changeCount
+    for event in [down, up] {
+      event.flags = .maskCommand
+      event.postToPid(pid)
+    }
+    for _ in 0..<40 {
+      try await Task.sleep(for: .milliseconds(20))
+      if Self.attribute(element, kAXValueAttribute) as? String == expected { return true }
+      if board.changeCount != ownedChange { throw DittoError("The clipboard changed before the paste finished.") }
+    }
+    return false
   }
 }
 
