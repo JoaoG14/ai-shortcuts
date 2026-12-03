@@ -58,7 +58,6 @@ final class DittoTests: XCTestCase {
   func testActionsRoundTripAndShortcutIdentity() throws {
     var actions = TextAction.defaults
     actions[0].generation[.chatGPT] = GenerationOptions(model: "gpt-6.2-sol", effort: "low")
-    actions[0].showCopiedResult = true
     actions[0].includeScreenshot = true
     actions[1].result = .session
     actions[1].preferredProvider = .claude
@@ -92,7 +91,6 @@ final class DittoTests: XCTestCase {
     var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String: Any])
     legacy.removeValue(forKey: "result")
     legacy.removeValue(forKey: "generation")
-    legacy.removeValue(forKey: "showCopiedResult")
     legacy.removeValue(forKey: "includeScreenshot")
     for (output, replacesText) in [("Replace text", true), ("Todoist task", false)] {
       legacy["output"] = output
@@ -100,6 +98,7 @@ final class DittoTests: XCTestCase {
       let data = try JSONSerialization.data(withJSONObject: legacy)
       XCTAssertEqual(try JSONDecoder().decode(TextAction.self, from: data), action)
       var previousVersion = legacy
+      previousVersion["showCopiedResult"] = true
       previousVersion["replacesText"] = replacesText
       previousVersion.removeValue(forKey: "output")
       let previousData = try JSONSerialization.data(withJSONObject: previousVersion)
@@ -120,6 +119,7 @@ final class DittoTests: XCTestCase {
     preferences.removePersistentDomain(forName: suite)
     var custom = TextAction.blank
     custom.shortcut = .doubleTab
+    custom.result = .insert
     preferences.set(try JSONEncoder().encode([custom]), forKey: "actions.v1")
     let upgraded = Settings(preferences: preferences)
     XCTAssertEqual(upgraded.actions.first, custom)
@@ -129,10 +129,29 @@ final class DittoTests: XCTestCase {
     XCTAssertEqual(Settings(preferences: preferences).actions, upgraded.actions)
   }
 
-  func testInsertionUsesParagraphAtEndOfSelectionAndKeepsExactWhitespace() throws {
+  func testShortcutConflictsOnlyWithinTheSameSelectionContext() {
+    var first = TextAction.blank
+    first.shortcut = .chord(1, "S")
+    var second = TextAction.blank
+    second.shortcut = first.shortcut
+    for firstResult in ActionResult.allCases {
+      for secondResult in ActionResult.allCases {
+        first.result = firstResult
+        second.result = secondResult
+        XCTAssertEqual(first.conflicts(with: second), (firstResult == .insert) == (secondResult == .insert))
+      }
+    }
+    XCTAssertFalse(first.conflicts(with: first))
+    second.shortcut = nil
+    XCTAssertFalse(first.conflicts(with: second))
+  }
+
+  func testInsertionUsesCaretAndKeepsExactWhitespace() throws {
     let value = "Previous paragraph.\nAsk 📝 why it works here.\nNext paragraph."
     let selection = (value as NSString).range(of: "📝 why")
-    let draft = try XCTUnwrap(CursorDraft(value: value, selection: selection))
+    XCTAssertNil(CursorDraft(value: value, selection: selection))
+    let caret = NSRange(location: NSMaxRange(selection), length: 0)
+    let draft = try XCTUnwrap(CursorDraft(value: value, selection: caret))
     XCTAssertEqual(draft.before, "Ask 📝 why")
     XCTAssertEqual(draft.after, " it works here.")
     XCTAssertEqual(value[draft.insertionIndex...], " it works here.\nNext paragraph.")

@@ -159,6 +159,15 @@ struct Selection {
     return range
   }
 
+  static func forSelectedText(in app: NSRunningApplication) -> Self? {
+    guard !IsSecureEventInputEnabled() else { return nil }
+    let application = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(application, 0.04)
+    guard let focus = elementAttribute(application, attribute: kAXFocusedUIElementAttribute),
+      attribute(focus, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole else { return nil }
+    return accessibilitySelection(in: focus, pid: app.processIdentifier)
+  }
+
   static func atCursor(in app: NSRunningApplication) -> Self? {
     guard !IsSecureEventInputEnabled() else { return nil }
     let application = AXUIElementCreateApplication(app.processIdentifier)
@@ -170,7 +179,8 @@ struct Selection {
       [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role),
       attribute(field, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
       AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success,
-      writable.boolValue, let range = selectedRange(in: field),
+      writable.boolValue, let range = selectedRange(in: field), range.length == 0,
+      (attribute(field, kAXSelectedTextAttribute) as? String)?.isEmpty != false,
       let value = attribute(field, kAXValueAttribute) as? String,
       let draft = CursorDraft(value: value, selection: NSRange(location: range.location, length: range.length)),
       let window = elementAttribute(application, attribute: kAXFocusedWindowAttribute) else { return nil }
@@ -186,6 +196,14 @@ struct Selection {
       let now = Self.selectedRange(in: field), now.location == range.location, now.length == range.length
     else { return false }
     return Self.attribute(field, kAXValueAttribute) as? String == draft.value
+  }
+
+  var shortcutTargetStillCurrent: Bool {
+    if draft != nil { return cursorStillCurrent }
+    guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid,
+      isSourceWindowFocused, let current = Self.forSelectedText(in: app),
+      CFEqual(element, current.element), current.text == text else { return false }
+    return current.range?.location == range?.location && current.range?.length == range?.length
   }
 
   // Resolve the original range in the editor's current layout, including after a scroll.
@@ -280,18 +298,10 @@ struct Selection {
   }
 
   @MainActor func insert(_ result: String) async throws -> Bool {
-    guard let draft, let range else { return false }
+    guard let draft else { return false }
     var expected = draft.value
     expected.insert(contentsOf: result, at: draft.insertionIndex)
-    return try await paste(result, expected: expected) {
-      guard cursorStillCurrent else { return false }
-      if range.length == 0 { return true }
-      var caret = CFRange(location: range.location + range.length, length: 0)
-      guard let raw = AXValueCreate(.cfRange, &caret),
-        AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, raw) == .success,
-        let now = Self.selectedRange(in: element) else { return false }
-      return now.location == caret.location && now.length == 0
-    }
+    return try await paste(result, expected: expected) { cursorStillCurrent }
   }
 
   @MainActor private func paste(_ result: String, expected: String, prepare: () throws -> Bool) async throws -> Bool {

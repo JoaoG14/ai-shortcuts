@@ -58,7 +58,7 @@ struct GenerationOptions: Codable, Equatable {
 }
 
 enum ActionResult: String, CaseIterable, Codable {
-  case replace, insert, copy, session
+  case replace, copy, insert, session
 
   var label: String {
     switch self {
@@ -112,8 +112,12 @@ struct TextAction: Identifiable, Codable, Equatable {
   var shortcut: BindingKey?
   var result: ActionResult = .replace
   var includeScreenshot = false
-  var showCopiedResult = false
   var preferredProvider: Provider?
+
+  func conflicts(with other: Self) -> Bool {
+    guard id != other.id, let shortcut, other.shortcut == shortcut else { return false }
+    return (result == .insert) == (other.result == .insert)
+  }
 
   func provider(default defaultProvider: Provider?) -> Provider? {
     preferredProvider ?? defaultProvider
@@ -187,7 +191,6 @@ extension TextAction {
       result = replace ? .replace : .copy
     }
     includeScreenshot = try values.decodeIfPresent(Bool.self, forKey: .includeScreenshot) ?? false
-    showCopiedResult = try values.decodeIfPresent(Bool.self, forKey: .showCopiedResult) ?? false
     preferredProvider = try values.decodeIfPresent(Provider.self, forKey: .preferredProvider)
     if preferredProvider == nil && result == .session {
       preferredProvider = try legacy.decodeIfPresent(Provider.self, forKey: .sessionProvider)
@@ -234,7 +237,7 @@ final class Settings: ObservableObject {
       }
       if !alreadyAdded {
         var addition = action
-        if savedActions.contains(where: { $0.shortcut == addition.shortcut }) { addition.shortcut = nil }
+        if savedActions.contains(where: { addition.conflicts(with: $0) }) { addition.shortcut = nil }
         savedActions.append(addition)
       }
       if let data = try? JSONEncoder().encode(savedActions) {

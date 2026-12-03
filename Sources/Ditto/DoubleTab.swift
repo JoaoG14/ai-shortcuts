@@ -3,12 +3,13 @@ import AppKit
 /// Buffers only the first plain Tab in an eligible editor. An intervening event must reach
 /// the app after the buffered Tab, even when both arrive before the timeout.
 @MainActor final class DoubleTab {
-  private var first: (target: Selection, down: CGEvent, time: TimeInterval)?
+  private var first: (action: TextAction, target: Selection, down: CGEvent, time: TimeInterval)?
   private var up: CGEvent?
   private var timer: Timer?
 
   func handle(_ event: NSEvent, proxy: CGEventTapProxy, enabled: Bool,
-    perform: (Selection) -> Void) -> Bool {
+    capture: (NSRunningApplication) -> (TextAction, Selection)?,
+    perform: (TextAction, Selection) -> Void) -> Bool {
     let plainTab = event.type != .flagsChanged && event.keyCode == BindingKey.doubleTab.code
       && event.modifierFlags.intersection(BindingKey.mask).isEmpty
     if let first {
@@ -17,17 +18,18 @@ import AppKit
         return true
       }
       if enabled, plainTab, event.type == .keyDown, !event.isARepeat, up != nil,
-        event.timestamp - first.time <= BindingKey.doubleTapInterval, first.target.cursorStillCurrent {
+        event.timestamp - first.time <= BindingKey.doubleTapInterval, first.target.shortcutTargetStillCurrent {
         reset()
-        perform(first.target)
+        perform(first.action, first.target)
         return true
       }
       flush(proxy: proxy)
+      if plainTab { return false }
     }
     guard enabled, plainTab, event.type == .keyDown, !event.isARepeat,
-      let app = NSWorkspace.shared.frontmostApplication, let target = Selection.atCursor(in: app),
+      let app = NSWorkspace.shared.frontmostApplication, let (action, target) = capture(app),
       let down = event.cgEvent?.copy() else { return false }
-    first = (target, down, event.timestamp)
+    first = (action, target, down, event.timestamp)
     let deadline = Timer(timeInterval: BindingKey.doubleTapInterval, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated { self?.flush(proxy: nil) }
     }

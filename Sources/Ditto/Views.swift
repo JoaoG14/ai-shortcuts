@@ -81,8 +81,7 @@ struct RootView: View {
   @Environment(\.colorScheme) private var scheme
   @State private var draft = TextAction.blank
   @State private var editing = false
-  @State private var editorMessage = ""
-  @State private var saveConfirmation: String?
+  @State private var feedback: ToastMessage?
   @State private var installedTerminals: [SessionTerminal] = []
   @State private var actionFadeHeight: CGFloat = 0
   @State private var connection: Provider?
@@ -136,36 +135,21 @@ struct RootView: View {
       }
       .padding(.trailing, 24).frame(height: 59)
       .animation(pageAnimation, value: app.showingSettings || editing)
-      .overlay {
-        if let saveConfirmation {
-          Label {
-            Text(saveConfirmation)
-          } icon: {
-            Image(systemName: "checkmark.circle.fill")
-              .foregroundStyle(.green)
-          }
-            .font(.rounded(13, .semibold))
-            .padding(.horizontal, 13).padding(.vertical, 7)
-            .background(.regularMaterial, in: Capsule())
-            .allowsHitTesting(false)
-            .transition(.opacity)
-        }
-      }
-      .animation(pageAnimation, value: saveConfirmation)
-      .task(id: saveConfirmation) {
-        guard let saveConfirmation else { return }
-        AccessibilityNotification.Announcement(saveConfirmation).post()
-        do { try await Task.sleep(for: .seconds(3)) } catch { return }
-        self.saveConfirmation = nil
-      }
+      .toast($feedback, alignment: .center)
       .onChange(of: editing || app.showingSettings) { _, leavingActions in
-        if leavingActions { saveConfirmation = nil }
+        if leavingActions || feedback?.isError == true { feedback = nil }
+      }
+      .onChange(of: draft.shortcut) { _, _ in
+        if feedback?.isError == true { feedback = nil }
+      }
+      .onChange(of: draft.result) { _, _ in
+        if feedback?.isError == true { feedback = nil }
       }
       VStack(spacing: 0) {
         pageHeader
         ZStack {
           if !app.showingSettings && editing {
-            EditorView(draft: $draft, message: $editorMessage, onConnect: { connection = $0 }) {
+            EditorView(draft: $draft) {
               editing = false
             }
               .padding(.top, 16)
@@ -252,8 +236,7 @@ struct RootView: View {
       .animation(reduceMotion ? nil : .smooth(duration: 0.30), value: pageTitle)
       Spacer()
       if !app.showingSettings {
-        let enabled = !editing || (!app.recording
-          && draft.name.nonBlank != nil)
+        let enabled = !editing || !app.recording
         Button(action: performHeaderAction) {
           ZStack {
             if editing {
@@ -276,23 +259,25 @@ struct RootView: View {
   private func performHeaderAction() {
     if !editing {
       draft = .blank
-      editorMessage = ""
       editing = true
       return
     }
-    if let shortcut = draft.shortcut,
-      settings.actions.contains(where: { $0.id != draft.id && $0.shortcut == shortcut })
-    {
-      editorMessage = "Another action uses this shortcut."
+    guard draft.name.nonBlank != nil else {
+      feedback = ToastMessage(text: "Enter a name for this action.", isError: true)
+      return
+    }
+    if let shortcut = draft.shortcut, let other = settings.actions.first(where: draft.conflicts(with:)) {
+      let name = other.displayName(default: settings.provider)
+      feedback = ToastMessage(text: "\(shortcut.label) is already assigned to “\(name)”. Choose another shortcut.", isError: true)
       return
     }
     draft.prompt = draft.prompt?.nonBlank
     if let index = settings.actions.firstIndex(where: { $0.id == draft.id }) {
       settings.actions[index] = draft
-      saveConfirmation = "Changes saved"
+      feedback = ToastMessage(text: "Changes saved")
     } else {
       settings.actions.append(draft)
-      saveConfirmation = "Action created"
+      feedback = ToastMessage(text: "Action created")
     }
     editing = false
   }
@@ -305,7 +290,6 @@ struct RootView: View {
             ForEach(settings.actions) { action in
               Button {
                 draft = action
-                editorMessage = ""
                 editing = true
               } label: {
                 HStack(spacing: 13) {
@@ -561,7 +545,7 @@ struct ConnectionView: View {
   @State private var phase = Phase.checking
   @State private var attempt = 0
   @State private var retryOnReturn = false
-  @State private var error = ""
+  @State private var feedback: ToastMessage?
 
   var body: some View {
     VStack(spacing: 16) {
@@ -584,7 +568,7 @@ struct ConnectionView: View {
         case .install:
           Button("Get " + provider.tool) {
             retryOnReturn = NSWorkspace.shared.open(provider.installURL)
-            if !retryOnReturn { error = "Couldn’t open the installation guide." }
+            if !retryOnReturn { feedback = ToastMessage(text: "Couldn’t open the installation guide.", isError: true) }
           }.primaryButton()
         case .signIn:
           Button(provider == .ollama ? "Check Ollama" : "Sign in with " + provider.rawValue) {
@@ -594,14 +578,14 @@ struct ConnectionView: View {
         case .waitingInTerminal:
           Text("Finish signing in with \(settings.terminal.availableOrDefault.rawValue), then return to AI Shortcuts.").foregroundStyle(.secondary)
         }
-        if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
         if phase == .signIn || phase == .waitingInTerminal {
           Button("Check again") { checkAgain() }.buttonStyle(.plain).buttonPointer()
         }
       }
       Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.plain).buttonPointer()
     }
-    .padding(30).frame(width: 360)
+    .padding(30).padding(.top, 28).frame(width: 360)
+    .toast($feedback, topInset: 10, maxWidth: 330)
     .task(id: attempt) { await connect() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       if retryOnReturn { checkAgain() }
@@ -616,7 +600,7 @@ struct ConnectionView: View {
 
   @MainActor private func connect() async {
     guard !settings.configured.contains(provider) else { return }
-    error = ""
+    feedback = nil
     guard let executable = provider.executable else {
       phase = .install
       return
@@ -643,7 +627,8 @@ struct ConnectionView: View {
     } catch {
       guard !Task.isCancelled else { return }
       retryOnReturn = false
-      self.error = phase == .checking ? "Couldn’t verify this account." : error.localizedDescription
+      let message = phase == .checking ? "Couldn’t verify this account." : error.localizedDescription
+      feedback = ToastMessage(text: message, isError: true)
       phase = .signIn
     }
   }
@@ -664,7 +649,7 @@ struct PracticeView: View {
   @State private var selectedRange = NSRange(location: 0, length: 0)
   @State private var result = ""
   @State private var busy = false
-  @State private var error = ""
+  @State private var feedback: ToastMessage?
   @State private var monitor: Any?
   @State private var task: Task<Void, Never>?
   let sample = "i didnt sent the files you asks for."
@@ -673,7 +658,7 @@ struct PracticeView: View {
       selectedRange.length > 0, let range = Range(selectedRange, in: sample)
     else { return }
     busy = true
-    error = ""
+    feedback = nil
     app.indicator?.show(.working("Polish"))
     task = Task {
       do {
@@ -684,7 +669,7 @@ struct PracticeView: View {
         app.indicator?.show(.done("Sample polished"))
       } catch {
         guard !Task.isCancelled else { return }
-        self.error = error.localizedDescription
+        feedback = ToastMessage(text: error.localizedDescription, isError: true)
         app.indicator?.show(.failed(error.localizedDescription))
       }
       busy = false
@@ -715,14 +700,14 @@ struct PracticeView: View {
           PracticeShortcutHint()
         }
       }.frame(height: 81)
-      if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
       if result.isEmpty {
         Button("Skip", action: finish).buttonStyle(.plain)
           .foregroundStyle(.secondary).buttonPointer()
       } else {
         Button("Open Actions", action: finish).primaryButton()
       }
-    }.padding(.horizontal, 60).padding(.top, 23).frame(maxHeight: .infinity, alignment: .top)
+    }.padding(.horizontal, 60).padding(.top, 61).frame(maxHeight: .infinity, alignment: .top)
+      .toast($feedback, topInset: 8)
       .contentTransition(.opacity)
       .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: busy)
       .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selectedRange.length > 0)

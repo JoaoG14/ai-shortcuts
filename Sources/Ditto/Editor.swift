@@ -4,11 +4,8 @@ struct EditorView: View {
   @EnvironmentObject var settings: Settings
   @EnvironmentObject var app: AppController
   @Binding var draft: TextAction
-  @Binding var message: String
-  var onConnect: (Provider) -> Void = { _ in }
   let onClose: () -> Void
   @State private var monitor: Any?
-  @State private var showingMoreProviders = false
   @State private var loadedCatalog: (provider: Provider, models: [ModelChoice])?
   @State private var deleting = false
   @State private var choosingIcon = false
@@ -71,65 +68,17 @@ struct EditorView: View {
 
       HStack(alignment: .top, spacing: 14) {
         let provider = draft.provider(default: settings.provider)
-        VStack(alignment: .leading, spacing: 8) {
-          ActionSelector(title: "Provider",
-            choices: Provider.allCases.filter { settings.configured.contains($0) || $0 == settings.provider }.map(\.sessionName),
-            selection: Binding(
-              get: { draft.preferredProvider?.sessionName ?? "" },
-              set: { name in draft.preferredProvider = Provider.allCases.first { $0.sessionName == name } }
-            ), defaultLabel: settings.provider.map { "Default (\($0.rawValue))" } ?? "Default") {
-              if let provider {
-                ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
-              }
+        ActionSelector(title: "Provider",
+          choices: Provider.allCases.filter { settings.configured.contains($0) || $0 == settings.provider }.map(\.sessionName),
+          selection: Binding(
+            get: { draft.preferredProvider?.sessionName ?? "" },
+            set: { name in draft.preferredProvider = Provider.allCases.first { $0.sessionName == name } }
+          ), defaultLabel: settings.provider.map { "Default (\($0.rawValue))" } ?? "Default") {
+            if let provider {
+              ProviderMark(provider: provider).scaleEffect(0.75).frame(width: 26, height: 26)
             }
-            .frame(width: 204)
-          Button {
-            showingMoreProviders.toggle()
-          } label: {
-            HStack(spacing: 6) {
-              Text("More providers")
-              Spacer(minLength: 4)
-              Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .bold))
-                .rotationEffect(.degrees(showingMoreProviders ? 180 : 0))
-            }
-            .font(.rounded(13, .semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 10).frame(width: 204, height: 32)
-            .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: 11))
-            .contentShape(Rectangle())
           }
-          .buttonStyle(.plain).buttonPointer()
-          .accessibilityLabel("More providers")
-          .popover(isPresented: $showingMoreProviders, arrowEdge: .top) {
-            VStack(spacing: 2) {
-              ForEach(Provider.more) { extra in
-                let selected = draft.preferredProvider == extra
-                Button {
-                  draft.preferredProvider = extra
-                  showingMoreProviders = false
-                  if !settings.configured.contains(extra) && settings.provider != extra {
-                    onConnect(extra)
-                  }
-                } label: {
-                  HStack(spacing: 8) {
-                    ProviderMark(provider: extra).scaleEffect(0.62).frame(width: 22, height: 22)
-                    Text(extra.rawValue).lineLimit(1)
-                    Spacer(minLength: 4)
-                    if selected {
-                      Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
-                    }
-                  }
-                  .font(.rounded(13, .semibold))
-                  .padding(.horizontal, 8).frame(height: 32)
-                  .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).buttonPointer()
-                .accessibilityAddTraits(selected ? .isSelected : [])
-              }
-            }
-            .padding(7).frame(width: 220)
-          }
-        }
+          .frame(width: 204)
         generationFields(for: provider)
       }
 
@@ -146,7 +95,6 @@ struct EditorView: View {
         }
         Spacer()
       }.frame(minHeight: 32)
-      if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
     }
     .padding(.bottom, 24)
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
@@ -181,11 +129,6 @@ struct EditorView: View {
         }
       }
       .padding(3).background(.quaternary, in: RoundedRectangle(cornerRadius: 11))
-      if draft.result == .copy {
-        Toggle("Open result in a window", isOn: $draft.showCopiedResult)
-          .toggleStyle(.checkbox).font(.rounded(13)).buttonPointer()
-          .padding(.top, 3)
-      }
     }
   }
 
@@ -264,7 +207,6 @@ struct EditorView: View {
       .help(listening ? "Click to stop, or press Escape." : "Press a modified key or double-tap left Control.")
       if !listening && draft.shortcut != nil {
         Button {
-          message = ""
           draft.shortcut = nil
         } label: {
           Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -296,7 +238,6 @@ struct EditorView: View {
   func record() {
     stop()
     app.recording = true
-    message = ""
     var taps = ControlTaps()
     var firstTab: TimeInterval?
     monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
@@ -318,14 +259,12 @@ struct EditorView: View {
             code: event.keyCode, pressed: flags.contains(.control), time: event.timestamp)
         {
           draft.shortcut = .doubleControl
-          message = ""
           stop()
         }
         return event
       }
       taps.reset()
       if event.keyCode == 53 {
-        message = ""
         stop()
         return nil
       }
@@ -337,7 +276,6 @@ struct EditorView: View {
       ].compactMap { flags.contains($0.0) ? $0.1 : nil }.joined(separator: " ")
       draft.shortcut = BindingKey(
         code: event.keyCode, modifiers: flags.rawValue, label: prefix + " " + text)
-      message = ""
       stop()
       return nil
     }

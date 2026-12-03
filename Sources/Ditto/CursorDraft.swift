@@ -10,8 +10,7 @@ struct CursorDraft {
 
   init?(value: String, selection: NSRange) {
     let count = value.utf16.count
-    guard selection.location >= 0, selection.location <= count,
-      selection.length >= 0, selection.length <= count - selection.location,
+    guard selection.length == 0, selection.location >= 0, selection.location <= count,
       let range = Range(selection, in: value) else { return nil }
     let index = range.upperBound
     // Some rich text composers end their accessible value with a zero-width placeholder.

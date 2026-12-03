@@ -41,7 +41,6 @@ private final class DittoWindow: NSWindow {
   private var item: NSStatusItem!
   private(set) var indicator: MenuBarIndicator?
   private var panel: NSPanel?
-  private lazy var resultWindow = ResultWindow()
   private var sourceWindow: SourceWindow?
   private var panelTimer: Timer?
   private var panelSize = NSSize.zero
@@ -158,11 +157,18 @@ private final class DittoWindow: NSWindow {
       }
     }
     let enabled = settings.onboarded && !NSApp.isActive && !recording
-    let tabAction = settings.actions.first { $0.shortcut == .doubleTab }
-    if doubleTab.handle(e, proxy: proxy, enabled: enabled && tabAction != nil, perform: { target in
-      guard let tabAction else { return }
+    let tabActions = settings.actions.filter { $0.shortcut == .doubleTab }
+    if doubleTab.handle(e, proxy: proxy, enabled: enabled && !tabActions.isEmpty, capture: { app in
+      if let action = tabActions.first(where: { $0.result == .insert }), let target = Selection.atCursor(in: app) {
+        return (action, target)
+      }
+      if let action = tabActions.first(where: { $0.result != .insert }), let target = Selection.forSelectedText(in: app) {
+        return (action, target)
+      }
+      return nil
+    }, perform: { action, target in
       swallowed.insert(e.keyCode)
-      run(tabAction, cursor: target)
+      run([action], captured: target)
     }) { return true }
     if e.type == .keyUp { return false }
     if e.type == .keyDown, e.keyCode == 53, panel?.isVisible == true,
@@ -172,11 +178,11 @@ private final class DittoWindow: NSWindow {
       swallowed.insert(e.keyCode)
       return true
     }
-    guard settings.onboarded, !NSApp.isActive, !recording else {
+    guard enabled else {
       taps.reset()
       return false
     }
-    let found: TextAction?
+    let found: [TextAction]
     if e.type == .flagsChanged {
       guard e.modifierFlags.intersection([.command, .option, .shift]).isEmpty else {
         taps.reset()
@@ -185,38 +191,49 @@ private final class DittoWindow: NSWindow {
       guard
         taps.update(code: e.keyCode, pressed: e.modifierFlags.contains(.control), time: e.timestamp)
       else { return false }
-      found = settings.actions.first { $0.shortcut == .doubleControl }
+      found = settings.actions.filter { $0.shortcut == .doubleControl }
     } else if e.type == .keyDown {
       taps.reset()
-      found = settings.actions.first { $0.shortcut?.matches(e) == true }
+      found = settings.actions.filter { $0.shortcut?.matches(e) == true }
     } else {
       return false
     }
-    guard let found else { return false }
+    guard !found.isEmpty else { return false }
     if e.type == .keyDown { swallowed.insert(e.keyCode) }
     DispatchQueue.main.async { self.run(found) }
     return e.type == .keyDown
   }
 
-  private func run(_ selected: TextAction, cursor: Selection? = nil) {
+  private func run(_ actions: [TextAction], captured: Selection? = nil) {
     closePanel()
     guard let sourceApp = NSWorkspace.shared.frontmostApplication else {
       errorPanel("Bring the app with your selection to the front.")
       return
     }
-    let screenshotSource = selected.includeScreenshot ? SourceWindow.frontmost(in: sourceApp.processIdentifier) : nil
+    let screenshotSource = actions.contains(where: \.includeScreenshot)
+      ? SourceWindow.frontmost(in: sourceApp.processIdentifier) : nil
+    let insertionAction = actions.first { $0.result == .insert }
+    let selectionAction = actions.first { $0.result != .insert }
     request = Task {
       do {
+        let selected: TextAction
         let selection: Selection
-        if selected.result == .insert {
-          guard let captured = cursor ?? Selection.atCursor(in: sourceApp), captured.cursorStillCurrent else {
-            if cursor == nil { throw DittoError("Place the cursor in the text you want to continue.") }
-            return
+        if let action = insertionAction, let cursor = captured ?? Selection.atCursor(in: sourceApp),
+          cursor.cursorStillCurrent {
+          selected = action
+          selection = cursor
+          Selection.requestCharacterPositions(in: AXUIElementCreateApplication(cursor.pid))
+        } else if let action = selectionAction {
+          selected = action
+          if let captured {
+            guard captured.shortcutTargetStillCurrent else { return }
+            selection = captured
+          } else {
+            selection = try await Selection.capture(from: sourceApp)
           }
-          Selection.requestCharacterPositions(in: AXUIElementCreateApplication(captured.pid))
-          selection = captured
         } else {
-          selection = try await Selection.capture(from: sourceApp)
+          if captured == nil { throw DittoError("Place the cursor in the text with no selection.") }
+          return
         }
         try Task.checkCancellation()
         guard let provider = selected.provider(default: settings.provider) else {
@@ -238,7 +255,7 @@ private final class DittoWindow: NSWindow {
           return
         }
         guard let source = SourceWindow.frontmost(in: selection.pid),
-          screenshotSource == nil || source.number == screenshotSource?.number else {
+          !selected.includeScreenshot || source.number == screenshotSource?.number else {
           throw DittoError("Bring the window with your selected text to the front and try again.")
         }
         sourceWindow = source
@@ -278,11 +295,11 @@ private final class DittoWindow: NSWindow {
             replaced = try await selection.replaceIfEditable(with: result)
           }
           if !replaced {
-            try copyResult(result, previewFor: selected)
+            try copyResult(result)
           }
         } catch {
           if Task.isCancelled { return }
-          errorPanel(error.localizedDescription, result: result, action: selected)
+          errorPanel(error.localizedDescription, result: result)
           return
         }
         closePanel()
@@ -369,7 +386,7 @@ private final class DittoWindow: NSWindow {
       panel.order(.above, relativeTo: current.number)
     }
   }
-  private func errorPanel(_ message: String, result: String? = nil, action: TextAction? = nil, screenPermission: Bool = false) {
+  private func errorPanel(_ message: String, result: String? = nil, screenPermission: Bool = false) {
     indicator?.show(.failed(message))
     present(
       VStack(alignment: .leading, spacing: 14) {
@@ -378,10 +395,10 @@ private final class DittoWindow: NSWindow {
           if let result {
             Button("Copy result") {
               do {
-                try self.copyResult(result, previewFor: action)
+                try self.copyResult(result)
                 self.closePanel()
                 self.indicator?.show(.done("Result copied"))
-              } catch { self.errorPanel(error.localizedDescription, result: result, action: action) }
+              } catch { self.errorPanel(error.localizedDescription, result: result) }
             }.buttonPointer()
           } else if screenPermission {
             Button("Open System Settings") {
@@ -401,14 +418,10 @@ private final class DittoWindow: NSWindow {
       }.padding(18).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16)),
       size: NSSize(width: 340, height: 126))
   }
-  private func copyResult(_ result: String, previewFor action: TextAction?) throws {
+  private func copyResult(_ result: String) throws {
     NSPasteboard.general.clearContents()
     guard NSPasteboard.general.setString(result, forType: .string) else {
       throw DittoError("Couldn’t copy the result to the clipboard.")
-    }
-    if let action, action.showCopiedResult {
-      let anchor = target?.screenBounds.map { NSPoint(x: $0.minX, y: $0.maxY) }
-      resultWindow.show(result, title: action.name, near: anchor)
     }
   }
 }
