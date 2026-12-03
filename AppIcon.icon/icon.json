@@ -42,8 +42,8 @@
     {
       "layers": [
         {
-          "image-name": "InlineShortcut.svg",
-          "name": "Inline shortcut",
+          "image-name": "ControlKey.svg",
+          "name": "Control key",
           "glass": false
         }
       ],
