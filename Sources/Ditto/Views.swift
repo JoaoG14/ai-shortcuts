@@ -27,7 +27,7 @@ struct ShortcutKeycaps: View {
   let shortcut: BindingKey
 
   private var keys: [String] {
-    if shortcut == .doubleControl { return [shortcut.label] }
+    if shortcut == .doubleControl || shortcut == .doubleTab { return [shortcut.label] }
     var parts = shortcut.label.split(separator: " ").map(String.init)
     if shortcut.code == 49 { parts.append("Space") }
     return parts

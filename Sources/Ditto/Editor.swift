@@ -291,8 +291,20 @@ struct EditorView: View {
     app.recording = true
     message = ""
     var taps = ControlTaps()
+    var firstTab: TimeInterval?
     monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
       let flags = event.modifierFlags.intersection(BindingKey.mask)
+      if event.type == .keyDown, event.keyCode == BindingKey.doubleTab.code, flags.isEmpty {
+        if !event.isARepeat {
+          if let firstTab, event.timestamp - firstTab <= BindingKey.doubleTapInterval {
+            draft.shortcut = .doubleTab
+            stop()
+          } else { firstTab = event.timestamp }
+        }
+        taps.reset()
+        return nil
+      }
+      firstTab = nil
       if event.type == .flagsChanged {
         if flags.subtracting(.control).isEmpty
           && taps.update(

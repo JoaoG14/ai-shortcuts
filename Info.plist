@@ -12,5 +12,5 @@
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>NSAccessibilityUsageDescription</key><string>AI Shortcuts reads your selection when you press a shortcut and replaces it when the action finishes.</string>
+<key>NSAccessibilityUsageDescription</key><string>AI Shortcuts uses Accessibility to read selected text or text near the cursor and apply your writing shortcuts.</string>
 </dict></plist>

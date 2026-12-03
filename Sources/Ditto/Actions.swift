@@ -8,9 +8,11 @@ struct BindingKey: Codable, Equatable {
     lhs.code == rhs.code && lhs.modifiers == rhs.modifiers
   }
   static let doubleControl = Self(code: 59, modifiers: 0, label: "Left Control ×2")
+  static let doubleTab = Self(code: 48, modifiers: 0, label: "Tab ×2")
+  static let doubleTapInterval: TimeInterval = 0.28
   static let mask: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
   func matches(_ event: NSEvent) -> Bool {
-    self != .doubleControl && code == event.keyCode
+    self != .doubleControl && self != .doubleTab && code == event.keyCode
       && modifiers == event.modifierFlags.intersection(Self.mask).rawValue
   }
   static func chord(_ code: UInt16, _ key: String) -> Self {
@@ -56,11 +58,12 @@ struct GenerationOptions: Codable, Equatable {
 }
 
 enum ActionResult: String, CaseIterable, Codable {
-  case replace, copy, session
+  case replace, insert, copy, session
 
   var label: String {
     switch self {
     case .replace: "Replace text"
+    case .insert: "Insert at cursor"
     case .copy: "Copy result"
     case .session: "Open session"
     }
@@ -69,6 +72,7 @@ enum ActionResult: String, CaseIterable, Codable {
   var symbol: String {
     switch self {
     case .replace: "arrow.left.arrow.right"
+    case .insert: "text.cursor"
     case .copy: "doc.on.doc"
     case .session: "terminal"
     }
@@ -129,6 +133,12 @@ struct TextAction: Identifiable, Codable, Equatable {
     prompt: "Translate the selected text into English. Preserve its meaning, tone, and formatting. Leave text that is already in English unchanged.",
     icon: "globe", tint: 0, shortcut: .chord(17, "T"))
 
+  static let continueWriting = Self(
+    id: UUID(uuidString: "DCEF54D5-5A92-46B3-84DF-D52B30C7FF51")!,
+    name: "Continue writing",
+    prompt: CursorDraft.defaultInstruction,
+    icon: "pencil.line", tint: 7, shortcut: .doubleTab, result: .insert)
+
   static let openSession = Self(
     id: UUID(uuidString: "DEC80FC0-34BD-48B1-BD19-B0C8AB35ED41")!,
     name: "Open session", icon: "terminal", tint: 2, shortcut: .chord(31, "O"), result: .session)
@@ -152,7 +162,7 @@ struct TextAction: Identifiable, Codable, Equatable {
       name: "Take action",
       prompt: "Carry out the writing task described in the selection. Return a useful draft.",
       icon: "bolt.fill", tint: 4, shortcut: .chord(0, "A")),
-    translateToEnglish, openSession,
+    translateToEnglish, openSession, continueWriting,
   ]
 }
 
@@ -213,7 +223,8 @@ final class Settings: ObservableObject {
         try? JSONDecoder().decode([TextAction].self, from: $0)
       } ?? TextAction.defaults
     let additions = [(TextAction.translateToEnglish, "addedTranslateToEnglish"),
-                     (TextAction.openSession, "addedOpenSession")]
+                     (TextAction.openSession, "addedOpenSession"),
+                     (TextAction.continueWriting, "addedContinueWriting")]
     for (action, key) in additions where !preferences.bool(forKey: key) {
       let alreadyAdded = savedActions.contains { existing in
         existing.id == action.id || (action.id == TextAction.translateToEnglish.id

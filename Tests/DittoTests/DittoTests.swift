@@ -106,6 +106,44 @@ final class DittoTests: XCTestCase {
     }
   }
 
+  func testContinueWritingIsAddedOnceAndKeepsCustomBindings() throws {
+    let suite = UUID().uuidString
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let action = TextAction.continueWriting
+    let fresh = Settings(preferences: preferences)
+    XCTAssertEqual(fresh.actions.filter { $0.id == action.id }, [action])
+    XCTAssertEqual(action.shortcut, .doubleTab)
+    XCTAssertEqual(action.result, .insert)
+    preferences.removePersistentDomain(forName: suite)
+    var custom = TextAction.blank
+    custom.shortcut = .doubleTab
+    preferences.set(try JSONEncoder().encode([custom]), forKey: "actions.v1")
+    let upgraded = Settings(preferences: preferences)
+    XCTAssertEqual(upgraded.actions.first, custom)
+    let installed = try XCTUnwrap(upgraded.actions.first { $0.id == action.id })
+    XCTAssertNil(installed.shortcut)
+    upgraded.actions.removeAll { $0.id == action.id }
+    XCTAssertEqual(Settings(preferences: preferences).actions, upgraded.actions)
+  }
+
+  func testInsertionUsesParagraphAtEndOfSelectionAndKeepsExactWhitespace() throws {
+    let value = "Previous paragraph.\nAsk 📝 why it works here.\nNext paragraph."
+    let selection = (value as NSString).range(of: "📝 why")
+    let draft = try XCTUnwrap(CursorDraft(value: value, selection: selection))
+    XCTAssertEqual(draft.before, "Ask 📝 why")
+    XCTAssertEqual(draft.after, " it works here.")
+    XCTAssertEqual(value[draft.insertionIndex...], " it works here.\nNext paragraph.")
+    XCTAssertEqual(try CursorDraft.insertion(from: #"{"insertion":" exactly"}"#), " exactly")
+    XCTAssertThrowsError(try CursorDraft.insertion(from: "invalid"))
+    XCTAssertNil(CursorDraft(value: "\u{200B}", selection: .init(location: 0, length: 0)))
+    XCTAssertNil(CursorDraft(value: "text", selection: .init(location: 8, length: 0)))
+    XCTAssertNil(CursorDraft(value: "text", selection: .init(location: NSNotFound, length: Int.max)))
+    let paragraphs = "Unrelated.\nA preceding thought.\n"
+    XCTAssertEqual(CursorDraft(value: paragraphs, selection: .init(location: paragraphs.utf16.count, length: 0))?.before,
+      "A preceding thought.\n")
+  }
+
   func testTranslationIsAddedOnceAndPreservesAnExistingShortcut() throws {
     let suite = UUID().uuidString
     let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -113,6 +151,7 @@ final class DittoTests: XCTestCase {
     XCTAssertEqual(Settings(preferences: preferences).actions.first { $0.name == "Translate to English" }?.shortcut, .chord(17, "T"))
     preferences.removePersistentDomain(forName: suite)
 
+    preferences.set(true, forKey: "addedContinueWriting")
     preferences.set(true, forKey: "addedOpenSession")
     var custom = TextAction.blank
     custom.name = "My action"
@@ -134,6 +173,7 @@ final class DittoTests: XCTestCase {
     let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     var custom = TextAction.blank
+    preferences.set(true, forKey: "addedContinueWriting")
     custom.name = "Open in Codex"
     custom.result = .session
     custom.preferredProvider = .chatGPT

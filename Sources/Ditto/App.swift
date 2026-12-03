@@ -34,6 +34,8 @@ private final class DittoWindow: NSWindow {
   let settings = Settings()
   private let listener = KeyListener()
   private var taps = ControlTaps()
+  private let doubleTab = DoubleTab()
+  private var awaitingInsertion = false
   private var swallowed: Set<UInt16> = []
   private var window: NSWindow!
   private var item: NSStatusItem!
@@ -99,7 +101,7 @@ private final class DittoWindow: NSWindow {
     window.contentView = host
     window.setContentSize(RootView.windowSize)
     window.center()
-    listener.handle = { [weak self] e in self?.keyboard(e) ?? false }
+    listener.handle = { [weak self] e, proxy in self?.keyboard(e, proxy: proxy) ?? false }
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(frontmostAppChanged), name: NSWorkspace.didActivateApplicationNotification,
       object: nil)
@@ -143,9 +145,26 @@ private final class DittoWindow: NSWindow {
     refreshAccessibility()
   }
 
-  private func keyboard(_ e: NSEvent) -> Bool {
-    if e.type == .keyUp { return swallowed.remove(e.keyCode) != nil }
+  private func keyboard(_ e: NSEvent, proxy: CGEventTapProxy) -> Bool {
+    if e.type == .keyUp && swallowed.remove(e.keyCode) != nil { return true }
     if e.type == .keyDown && swallowed.contains(e.keyCode) { return true }
+    if awaitingInsertion, e.type == .keyDown {
+      let dismiss = e.keyCode == 53 && e.modifierFlags.intersection(BindingKey.mask).isEmpty
+        && target.map { currentSource(for: $0) != nil } == true
+      closePanel()
+      if dismiss {
+        swallowed.insert(e.keyCode)
+        return true
+      }
+    }
+    let enabled = settings.onboarded && !NSApp.isActive && !recording
+    let tabAction = settings.actions.first { $0.shortcut == .doubleTab }
+    if doubleTab.handle(e, proxy: proxy, enabled: enabled && tabAction != nil, perform: { target in
+      guard let tabAction else { return }
+      swallowed.insert(e.keyCode)
+      run(tabAction, cursor: target)
+    }) { return true }
+    if e.type == .keyUp { return false }
     if e.type == .keyDown, e.keyCode == 53, panel?.isVisible == true,
       e.modifierFlags.intersection(BindingKey.mask).isEmpty {
       if let target, currentSource(for: target) == nil { return false }
@@ -179,7 +198,7 @@ private final class DittoWindow: NSWindow {
     return e.type == .keyDown
   }
 
-  private func run(_ selected: TextAction) {
+  private func run(_ selected: TextAction, cursor: Selection? = nil) {
     closePanel()
     guard let sourceApp = NSWorkspace.shared.frontmostApplication else {
       errorPanel("Bring the app with your selection to the front.")
@@ -187,7 +206,17 @@ private final class DittoWindow: NSWindow {
     }
     request = Task {
       do {
-        let selection = try await Selection.capture(from: sourceApp)
+        let selection: Selection
+        if selected.result == .insert {
+          guard let captured = cursor ?? Selection.atCursor(in: sourceApp), captured.cursorStillCurrent else {
+            if cursor == nil { throw DittoError("Place the cursor in the text you want to continue.") }
+            return
+          }
+          Selection.requestCharacterPositions(in: AXUIElementCreateApplication(captured.pid))
+          selection = captured
+        } else {
+          selection = try await Selection.capture(from: sourceApp)
+        }
         try Task.checkCancellation()
         guard let provider = selected.provider(default: settings.provider) else {
           throw DittoError("Choose an AI account in Settings.")
@@ -205,14 +234,32 @@ private final class DittoWindow: NSWindow {
         }
         sourceWindow = source
         target = selection
+        awaitingInsertion = selected.result == .insert
         indicator?.show(.working(selected.name))
         present(
           LoadingPill(title: selected.name == "Polish" ? "Polishing" : selected.name),
           size: NSSize(width: selected.name == "Polish" ? 110 : 170, height: 32))
         let result = try await provider.generate(
-          instruction: selected.prompt, selection: selection.text,
+          instruction: selection.draft == nil ? selected.prompt : nil,
+          selection: try selection.draft?.prompt(instruction: selected.prompt) ?? selection.text,
           options: selected.generation[provider] ?? .init())
         try Task.checkCancellation()
+        if selection.draft != nil {
+          guard currentSource(for: selection) != nil, selection.cursorStillCurrent else {
+            closePanel()
+            return
+          }
+          let insertion = try CursorDraft.insertion(from: result)
+          awaitingInsertion = false
+          guard try await selection.insert(insertion) else {
+            try Task.checkCancellation()
+            throw DittoError("Couldn’t insert the completion in this editor.")
+          }
+          try Task.checkCancellation()
+          closePanel()
+          indicator?.show(.done("Text inserted"))
+          return
+        }
         var replaced = false
         do {
           if selected.result == .replace && selection.canReplace {
@@ -232,12 +279,16 @@ private final class DittoWindow: NSWindow {
         closePanel()
         indicator?.show(.done(replaced ? "Text replaced" : "Result copied"))
       } catch {
-        if !Task.isCancelled { errorPanel(error.localizedDescription) }
+        if !Task.isCancelled {
+          awaitingInsertion = false
+          errorPanel(error.localizedDescription)
+        }
       }
     }
   }
 
   private func closePanel() {
+    awaitingInsertion = false
     indicator?.show(.idle)
     panelTimer?.invalidate()
     panelTimer = nil
@@ -290,6 +341,7 @@ private final class DittoWindow: NSWindow {
 
   private func refreshPanel() {
     guard let panel, let target, let sourceWindow else { return }
+    if awaitingInsertion, !target.cursorStillCurrent { closePanel(); return }
     guard let current = currentSource(for: target) else {
       if panel.isVisible { panel.orderOut(nil) }
       if !sourceWindow.exists { closePanel() }

@@ -23,13 +23,15 @@ open ".build/AI Shortcuts.app"
 
 ## Make it yours
 
+Tap **Tab twice** in an editable field to **Continue writing**. It inserts a short continuation at the cursor, or after the highlighted text. Keep typing to cancel, or press **⌘Z** after insertion to undo it.
+
 Press **Control–Option–O** to open the selection in a session with your default provider. The action appears as **Open in Codex**, **Open in Claude Code**, or the corresponding CLI name.
 
-Click an action to edit its prompt, record a shortcut, or choose its model and effort. Leave the prompt blank to use the selected text as the request. Use **Provider** to follow the default account or choose a connected CLI for that action. The editor loads models from your CLI and shows the effort levels available for the selected model. A built-in list is available when the CLI catalog cannot be read. Choose **New action** to add your own, like “Turn these notes into a checklist.” Choose **Replace text**, **Copy result**, or **Open session**. Replace text copies the result to the clipboard when the selection is read-only, such as a passage on a web page. For a copy action, enable **Open result in a window** to read the text as soon as it’s copied. Open session starts a fresh conversation with the action prompt and selected passage. **Settings → Terminal app** lists the supported terminals installed on your Mac (Terminal, Ghostty, and iTerm2). Each conversation starts in its own folder under `~/Library/Application Support/AI Shortcuts/Sessions/`.
+Click an action to edit its prompt, record a shortcut, or choose its model and effort. Leave the prompt blank to use the selected text as the request. Use **Provider** to follow the default account or choose a connected CLI for that action. The editor loads models from your CLI and shows the effort levels available for the selected model. A built-in list is available when the CLI catalog cannot be read. Choose **New action** to add your own, like “Turn these notes into a checklist.” Choose **Replace text**, **Insert at cursor**, **Copy result**, or **Open session**. Replace text copies the result to the clipboard when the selection is read-only, such as a passage on a web page. For a copy action, enable **Open result in a window** to read the text as soon as it’s copied. Open session starts a fresh conversation with the action prompt and selected passage. **Settings → Terminal app** lists the supported terminals installed on your Mac (Terminal, Ghostty, and iTerm2). Each conversation starts in its own folder under `~/Library/Application Support/AI Shortcuts/Sessions/`.
 
 Close the window with **⌘W** or **Close Window** in the Dock menu. Shortcuts keep working, and you can reopen the window from the menu bar.
 
-Your actions stay on your Mac. When you trigger a shortcut, the selected text and prompt go to your chosen provider through its CLI.
+Your actions stay on your Mac. When you trigger a shortcut, the selected text (or nearby paragraph text for insertion) and prompt go to your chosen provider through its CLI.
 
 <details>
 <summary>Development</summary>
