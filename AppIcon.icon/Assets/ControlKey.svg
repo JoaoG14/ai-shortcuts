@@ -1,6 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="93 93 838 838">
-  <g transform="translate(242 242) scale(30)" fill="none" stroke="#DEDEDE">
-    <rect x="1.5" y="2.25" width="15" height="13.5" rx="3.5" stroke-width="1.5"/>
-    <path d="M5.75 10.5 9 7l3.25 3.5" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(242 242) scale(30)" fill="#DEDEDE">
+    <path fill-rule="evenodd" d="
+      M5 1.5h8A4.25 4.25 0 0 1 17.25 5.75v6.5A4.25 4.25 0 0 1 13 16.5H5a4.25 4.25 0 0 1-4.25-4.25v-6.5A4.25 4.25 0 0 1 5 1.5Z
+      M5 3h8a2.75 2.75 0 0 1 2.75 2.75v5A2.75 2.75 0 0 1 13 13.5H5a2.75 2.75 0 0 1-2.75-2.75v-5A2.75 2.75 0 0 1 5 3Z"/>
+    <path d="m5.75 9.75 3.25-3.5 3.25 3.5" fill="none" stroke="#DEDEDE"
+          stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 </svg>
