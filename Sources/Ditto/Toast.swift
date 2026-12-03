@@ -8,6 +8,7 @@ struct ToastMessage: Identifiable {
 
 struct ToastLabel: View {
   let message: ToastMessage
+  var fontSize: CGFloat = 13
 
   var body: some View {
     Label {
@@ -18,7 +19,7 @@ struct ToastLabel: View {
         .foregroundStyle(message.isError ? Color.red : Color.green)
         .accessibilityHidden(true)
     }
-    .font(.rounded(13, .semibold))
+    .font(.rounded(fontSize, .semibold))
   }
 }
 

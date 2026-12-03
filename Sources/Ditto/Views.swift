@@ -322,6 +322,15 @@ struct RootView: View {
                   installedTerminals = SessionTerminal.installed
                 }
                 .padding(.top, 20)
+              Toggle(isOn: $settings.showShortcutToasts) {
+                Text("Shortcut toasts").font(.rounded(16))
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+                .toggleStyle(.switch).buttonPointer().accessibilityLabel("Shortcut toasts")
+                .padding(.top, 20)
+                .onChange(of: settings.showShortcutToasts) { _, enabled in
+                  if !enabled { app.dismissShortcutToast() }
+                }
               Text("Permissions").font(.rounded(15)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader).padding(.top, 24)
               Button {

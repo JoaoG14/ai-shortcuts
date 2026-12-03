@@ -41,6 +41,14 @@ private final class DittoWindow: NSWindow {
   private var item: NSStatusItem!
   private(set) var indicator: MenuBarIndicator?
   private var panel: NSPanel?
+  private let shortcutToast = ScreenToast()
+  private lazy var recoveryItem = NSMenuItem(title: "", action: #selector(recoverShortcut), keyEquivalent: "")
+  private var recovery: ShortcutRecovery? {
+    didSet {
+      recoveryItem.title = recovery?.title ?? ""
+      recoveryItem.isHidden = recovery == nil
+    }
+  }
   private var sourceWindow: SourceWindow?
   private var panelTimer: Timer?
   private var panelSize = NSSize.zero
@@ -78,6 +86,9 @@ private final class DittoWindow: NSWindow {
     item.menu = NSMenu()
     item.menu?.addItem(withTitle: "Open AI Shortcuts", action: #selector(showWindow), keyEquivalent: "")
       .target = self
+    recoveryItem.target = self
+    recoveryItem.isHidden = true
+    item.menu?.addItem(recoveryItem)
     item.menu?.addItem(
       withTitle: "Quit AI Shortcuts", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     let root = RootView().environmentObject(self).environmentObject(settings)
@@ -178,6 +189,12 @@ private final class DittoWindow: NSWindow {
       swallowed.insert(e.keyCode)
       return true
     }
+    if enabled, e.type == .keyDown, e.keyCode == 53, shortcutToast.hasVisibleError,
+      e.modifierFlags.intersection(BindingKey.mask).isEmpty {
+      dismissShortcutToast()
+      swallowed.insert(e.keyCode)
+      return true
+    }
     guard enabled else {
       taps.reset()
       return false
@@ -206,12 +223,16 @@ private final class DittoWindow: NSWindow {
 
   private func run(_ actions: [TextAction], captured: Selection? = nil) {
     closePanel()
+    dismissShortcutToast()
+    recovery = nil
     guard let sourceApp = NSWorkspace.shared.frontmostApplication else {
-      errorPanel("Bring the app with your selection to the front.")
+      showShortcutError("Bring the app with your selection to the front.", on: NSScreen.main)
       return
     }
-    let screenshotSource = actions.contains(where: \.includeScreenshot)
-      ? SourceWindow.frontmost(in: sourceApp.processIdentifier) : nil
+    let originalSource = SourceWindow.frontmost(in: sourceApp.processIdentifier)
+    let screen = originalSource.flatMap { source in
+      NSScreen.screens.first { $0.frame.contains(NSPoint(x: source.frame.midX, y: source.frame.midY)) }
+    } ?? NSScreen.main
     let insertionAction = actions.first { $0.result == .insert }
     let selectionAction = actions.first { $0.result != .insert }
     request = Task {
@@ -244,18 +265,18 @@ private final class DittoWindow: NSWindow {
         }
         var screenshot: WindowScreenshot?
         if selected.includeScreenshot {
-          guard let source = screenshotSource else { throw DittoError("Bring the window you want to capture to the front.") }
+          guard let source = originalSource else { throw DittoError("Bring the window you want to capture to the front.") }
           screenshot = try await WindowScreenshot.capture(source: source, selection: selection, for: provider)
           try Task.checkCancellation()
           if selection.draft != nil && !selection.cursorStillCurrent { return }
         }
         if selected.result == .session {
           try await provider.openSession(action: selected, selection: selection.text, screenshot: screenshot, in: settings.terminal.availableOrDefault)
-          if !Task.isCancelled { indicator?.show(.done("Session opened")) }
+          if !Task.isCancelled { completeShortcut("Session opened", on: screen) }
           return
         }
         guard let source = SourceWindow.frontmost(in: selection.pid),
-          !selected.includeScreenshot || source.number == screenshotSource?.number else {
+          !selected.includeScreenshot || source.number == originalSource?.number else {
           throw DittoError("Bring the window with your selected text to the front and try again.")
         }
         sourceWindow = source
@@ -282,8 +303,7 @@ private final class DittoWindow: NSWindow {
             throw DittoError("Couldn’t insert the completion in this editor.")
           }
           try Task.checkCancellation()
-          closePanel()
-          indicator?.show(.done("Text inserted"))
+          completeShortcut("Text inserted", on: screen)
           return
         }
         var replaced = false
@@ -299,15 +319,14 @@ private final class DittoWindow: NSWindow {
           }
         } catch {
           if Task.isCancelled { return }
-          errorPanel(error.localizedDescription, result: result)
+          showShortcutError(error.localizedDescription, on: screen, recovery: .copy(result))
           return
         }
-        closePanel()
-        indicator?.show(.done(replaced ? "Text replaced" : "Result copied"))
+        completeShortcut(replaced ? "Text replaced" : "Result copied", on: screen)
       } catch {
         if !Task.isCancelled {
-          awaitingInsertion = false
-          errorPanel(error.localizedDescription, screenPermission: error is ScreenRecordingPermissionError)
+          let recovery: ShortcutRecovery? = error is ScreenRecordingPermissionError ? .screenRecording : nil
+          showShortcutError(error.localizedDescription, on: screen, recovery: recovery)
         }
       }
     }
@@ -336,26 +355,17 @@ private final class DittoWindow: NSWindow {
     p.hasShadow = true
     p.hidesOnDeactivate = false
     p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
-    p.contentView = NSHostingView(
-      rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity))
+    p.contentView = NSHostingView(rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity))
     panel = p
     panelSize = size
-    if target != nil {
-      if panelTimer == nil {
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
-          MainActor.assumeIsolated { self?.refreshPanel() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        panelTimer = timer
+    if panelTimer == nil {
+      let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.refreshPanel() }
       }
-      refreshPanel()
-    } else {
-      // Capture errors have no selection to attach to.
-      p.setContentSize(size)
-      p.setFrameTopLeftPoint(NSEvent.mouseLocation)
-      p.setFrame(p.constrainFrameRect(p.frame, to: p.screen), display: true)
-      p.orderFrontRegardless()
+      RunLoop.main.add(timer, forMode: .common)
+      panelTimer = timer
     }
+    refreshPanel()
   }
 
   private func currentSource(for target: Selection) -> SourceWindow? {
@@ -386,38 +396,59 @@ private final class DittoWindow: NSWindow {
       panel.order(.above, relativeTo: current.number)
     }
   }
-  private func errorPanel(_ message: String, result: String? = nil, screenPermission: Bool = false) {
-    indicator?.show(.failed(message))
-    present(
-      VStack(alignment: .leading, spacing: 14) {
-        Text(message).fixedSize(horizontal: false, vertical: true)
-        HStack {
-          if let result {
-            Button("Copy result") {
-              do {
-                try self.copyResult(result)
-                self.closePanel()
-                self.indicator?.show(.done("Result copied"))
-              } catch { self.errorPanel(error.localizedDescription, result: result) }
-            }.buttonPointer()
-          } else if screenPermission {
-            Button("Open System Settings") {
-              self.closePanel()
-              NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-            }.buttonPointer()
-          } else {
-            Button("Open AI Shortcuts") {
-              self.closePanel()
-              self.showingSettings = true
-              self.showWindow()
-            }.buttonPointer()
-          }
-          Spacer()
-          Button("Dismiss") { self.closePanel() }.buttonPointer()
-        }
-      }.padding(18).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16)),
-      size: NSSize(width: 340, height: 126))
+  private enum ShortcutRecovery {
+    case copy(String)
+    case screenRecording
+
+    var title: String {
+      switch self {
+      case .copy: "Copy result"
+      case .screenRecording: "Screen Recording settings"
+      }
+    }
   }
+
+  func dismissShortcutToast() {
+    shortcutToast.dismiss()
+  }
+
+  private func completeShortcut(_ message: String, on screen: NSScreen?) {
+    closePanel()
+    indicator?.show(.done(message))
+    if settings.showShortcutToasts, let screen {
+      shortcutToast.show(ToastMessage(text: message), on: screen)
+    }
+  }
+
+  private func showShortcutError(_ message: String, on screen: NSScreen?, recovery: ShortcutRecovery? = nil) {
+    closePanel()
+    self.recovery = recovery
+    indicator?.show(.failed(message))
+    if settings.showShortcutToasts, let screen {
+      shortcutToast.show(ToastMessage(text: message, isError: true), on: screen, actionTitle: recovery?.title) {
+        [weak self] in self?.recoverShortcut()
+      }
+    }
+  }
+
+  @objc private func recoverShortcut() {
+    guard let recovery else { return }
+    dismissShortcutToast()
+    let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+    switch recovery {
+    case .copy(let result):
+      do {
+        try copyResult(result)
+        self.recovery = nil
+        completeShortcut("Result copied", on: screen)
+      } catch {
+        showShortcutError(error.localizedDescription, on: screen, recovery: recovery)
+      }
+    case .screenRecording:
+      NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    }
+  }
+
   private func copyResult(_ result: String) throws {
     NSPasteboard.general.clearContents()
     guard NSPasteboard.general.setString(result, forType: .string) else {

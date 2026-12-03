@@ -125,7 +125,7 @@ struct Selection {
       if let text, !text.isEmpty { return text }
       break
     }
-    throw DittoError("This app didn’t copy any selected text.")
+    throw DittoError("Select text to use this shortcut.")
   }
 
   private static func snapshot(of board: NSPasteboard) throws -> [NSPasteboardItem] {

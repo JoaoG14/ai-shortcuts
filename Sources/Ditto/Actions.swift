@@ -217,6 +217,9 @@ final class Settings: ObservableObject {
   @Published var configured: Set<Provider> {
     didSet { preferences.set(configured.map(\.rawValue), forKey: "configured") }
   }
+  @Published var showShortcutToasts: Bool {
+    didSet { preferences.set(showShortcutToasts, forKey: "showShortcutToasts") }
+  }
   @Published var onboarded: Bool {
     didSet { preferences.set(onboarded, forKey: "onboarded") }
   }
@@ -249,6 +252,7 @@ final class Settings: ObservableObject {
     provider = preferences.string(forKey: "provider").flatMap(Provider.init)
     configured = Set(
       (preferences.stringArray(forKey: "configured") ?? []).compactMap(Provider.init))
+    showShortcutToasts = preferences.object(forKey: "showShortcutToasts") as? Bool ?? true
     onboarded = preferences.bool(forKey: "onboarded")
   }
 }

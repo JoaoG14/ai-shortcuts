@@ -129,6 +129,16 @@ final class DittoTests: XCTestCase {
     XCTAssertEqual(Settings(preferences: preferences).actions, upgraded.actions)
   }
 
+  func testShortcutToastsDefaultOnAndPersistWhenDisabled() throws {
+    let suite = UUID().uuidString
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let settings = Settings(preferences: preferences)
+    XCTAssertTrue(settings.showShortcutToasts)
+    settings.showShortcutToasts = false
+    XCTAssertFalse(Settings(preferences: preferences).showShortcutToasts)
+  }
+
   func testShortcutConflictsOnlyWithinTheSameSelectionContext() {
     var first = TextAction.blank
     first.shortcut = .chord(1, "S")
