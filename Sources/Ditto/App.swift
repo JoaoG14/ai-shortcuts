@@ -30,6 +30,17 @@ private final class DittoWindow: NSWindow {
   }
 }
 
+extension NSRect {
+  /// This frame shrunk to fit `visible`, never below `minimum`, and centered there. Nil when it already fits.
+  func fitted(in visible: NSRect, minimum: NSSize) -> NSRect? {
+    let size = NSSize(width: max(min(width, visible.width), minimum.width),
+      height: max(min(height, visible.height), minimum.height))
+    guard size != self.size else { return nil }
+    return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+      width: size.width, height: size.height)
+  }
+}
+
 @MainActor final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
   let settings = Settings()
   private let listener = KeyListener()
@@ -94,7 +105,7 @@ private final class DittoWindow: NSWindow {
     let root = RootView().environmentObject(self).environmentObject(settings)
     window = DittoWindow(
       contentRect: NSRect(origin: .zero, size: RootView.windowSize),
-      styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered,
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
       defer: false)
     window.delegate = self
     window.title = "AI Shortcuts"
@@ -109,6 +120,11 @@ private final class DittoWindow: NSWindow {
     let host = NSHostingView(rootView: root.ignoresSafeArea(.container, edges: .top))
     host.sizingOptions = []
     window.contentView = host
+    // Constrain the full-size content view so the toolbar counts toward the minimum height.
+    NSLayoutConstraint.activate([
+      host.widthAnchor.constraint(greaterThanOrEqualToConstant: RootView.minimumSize.width),
+      host.heightAnchor.constraint(greaterThanOrEqualToConstant: RootView.minimumSize.height),
+    ])
     window.setContentSize(RootView.windowSize)
     window.center()
     listener.handle = { [weak self] e, proxy in self?.keyboard(e, proxy: proxy) ?? false }
@@ -147,8 +163,16 @@ private final class DittoWindow: NSWindow {
   @objc func showWindow() {
     if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
     if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+    fitWindowToScreen()
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
+  }
+  /// Shrinks the window to the display it opens on, so a small or scaled-up screen doesn't cut off the bottom.
+  private func fitWindowToScreen() {
+    guard let window, !window.styleMask.contains(.fullScreen),
+      let visible = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+    let minimum = window.frameRect(forContentRect: NSRect(origin: .zero, size: RootView.minimumSize)).size
+    if let frame = window.frame.fitted(in: visible, minimum: minimum) { window.setFrame(frame, display: true) }
   }
   func allowAccess() {
     _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)

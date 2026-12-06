@@ -32,6 +32,23 @@ final class DittoTests: XCTestCase {
       current: window.offsetBy(dx: -1000, dy: 0), visible: screen))
   }
 
+  func testMainWindowShrinksToSmallDisplaysButNotBelowItsMinimum() {
+    let window = CGRect(x: 355, y: 200, width: 760, height: 680)
+    let minimum = CGSize(width: 760, height: 540)
+    // A 13-inch MacBook Air at its default and "Larger Text" scales, below the menu bar and Dock.
+    XCTAssertNil(window.fitted(in: CGRect(x: 0, y: 62, width: 1470, height: 857), minimum: minimum))
+    XCTAssertNil(window.fitted(in: CGRect(x: 0, y: 62, width: 1280, height: 733), minimum: minimum))
+    // Its largest text scale leaves only 566 points of height.
+    XCTAssertEqual(window.fitted(in: CGRect(x: 0, y: 62, width: 1024, height: 566), minimum: minimum),
+      CGRect(x: 132, y: 62, width: 760, height: 566))
+    XCTAssertEqual(window.fitted(in: CGRect(x: 0, y: 62, width: 1024, height: 500), minimum: minimum),
+      CGRect(x: 132, y: 42, width: 760, height: 540))
+    // A window widened on a large monitor shrinks to a smaller display's width too.
+    XCTAssertEqual(CGRect(x: 0, y: 0, width: 1300, height: 820).fitted(
+      in: CGRect(x: 0, y: 62, width: 1280, height: 733), minimum: minimum),
+      CGRect(x: 0, y: 62, width: 1280, height: 733))
+  }
+
   func testControlRequiresTwoShortLeftTaps() {
     var taps = ControlTaps()
     XCTAssertFalse(taps.update(code: 59, pressed: true, time: 0))

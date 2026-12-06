@@ -75,7 +75,12 @@ extension View {
 }
 
 struct RootView: View {
+  /// The window opens at this size, or shorter when the display can't fit it.
   static let windowSize = CGSize(width: 760, height: 680)
+  /// Narrower than this, the editor's Result picker truncates its labels.
+  static let minimumSize = CGSize(width: 760, height: 540)
+  /// Keeps pages readable in a widened or full-screen window.
+  static let maxContentWidth: CGFloat = 920
   /// Clip margin beside the list so a dragged row's card and shadow aren't cut off.
   private static let liftRoom: CGFloat = 24
   @EnvironmentObject var settings: Settings
@@ -106,7 +111,9 @@ struct RootView: View {
         onboarding.transition(.opacity)
       }
     }
-    .frame(width: Self.windowSize.width, height: Self.windowSize.height).background(Color(nsColor: .textBackgroundColor))
+    .frame(minWidth: Self.minimumSize.width, maxWidth: .infinity,
+      minHeight: Self.minimumSize.height, maxHeight: .infinity)
+    .background(Color(nsColor: .textBackgroundColor))
     .animation(onboardingAnimation, value: settings.onboarded)
     .sheet(item: $connection) { provider in
       ConnectionView(provider: provider) { if !settings.onboarded { step = 2 } }
@@ -165,6 +172,7 @@ struct RootView: View {
         .animation(pageAnimation, value: app.showingSettings)
       }
       .padding(.horizontal, 60)
+      .frame(maxWidth: Self.maxContentWidth)
       .padding(.top, 8)
     }
   }
@@ -705,7 +713,8 @@ struct PracticeView: View {
       } else {
         Button("Open Actions", action: finish).primaryButton()
       }
-    }.padding(.horizontal, 60).padding(.top, 61).frame(maxHeight: .infinity, alignment: .top)
+    }.padding(.horizontal, 60).frame(maxWidth: RootView.maxContentWidth)
+      .padding(.top, 61).frame(maxHeight: .infinity, alignment: .top)
       .toast($feedback, topInset: 8)
       .contentTransition(.opacity)
       .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: busy)
