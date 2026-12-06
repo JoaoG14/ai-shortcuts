@@ -31,7 +31,9 @@ Click an action to edit its prompt, record a shortcut, or choose its model and e
 
 An **Insert at cursor** action can share a shortcut with one selection action. With text highlighted, the shortcut runs **Replace text**, **Copy result**, or **Open session**, depending on the action you assigned. With a caret, it runs **Insert at cursor**.
 
-Turn on **Include window screenshot** in an action’s editor to include the active window when the shortcut runs. This works with all four result modes, including double-Tab completions and terminal sessions. macOS asks for Screen Recording permission on first use. ChatGPT, Claude, Gemini, Qwen, and OpenCode receive the image and need an image-capable model. For Grok, DeepSeek, Ollama, Copilot, and Mistral, the checkbox reads **Include screenshot text** and sends text recognized locally on your Mac. Existing and new actions start with the option off.
+Press **Option–Shift–4** for **Transcribe screenshot**. Drag over text anywhere on screen. AI Shortcuts sends the selected area to your provider and copies the transcription. Press **Esc** to cancel the selection. Edit the action to change its prompt, provider, or shortcut.
+
+The editor’s **Input** menu also lets you include the active window with a text action, or use a screen area as the only input for a **Copy result** action. macOS asks for Screen Recording permission on first use. ChatGPT, Claude, Gemini, Qwen, and OpenCode receive the image and need an image-capable model. For other providers, AI Shortcuts recognizes the text locally and sends it to the model.
 
 **Settings → Shortcut toasts** controls the success and error banners at the top of the screen.
 

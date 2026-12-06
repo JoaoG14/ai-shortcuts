@@ -75,7 +75,7 @@ final class DittoTests: XCTestCase {
   func testActionsRoundTripAndShortcutIdentity() throws {
     var actions = TextAction.defaults
     actions[0].generation[.chatGPT] = GenerationOptions(model: "gpt-6.2-sol", effort: "low")
-    actions[0].includeScreenshot = true
+    actions[0].input = .textAndWindow
     actions[1].result = .session
     actions[1].preferredProvider = .claude
     XCTAssertEqual(actions[1].provider(default: .chatGPT), .claude)
@@ -108,7 +108,7 @@ final class DittoTests: XCTestCase {
     var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(action)) as? [String: Any])
     legacy.removeValue(forKey: "result")
     legacy.removeValue(forKey: "generation")
-    legacy.removeValue(forKey: "includeScreenshot")
+    legacy.removeValue(forKey: "input")
     for (output, replacesText) in [("Replace text", true), ("Todoist task", false)] {
       legacy["output"] = output
       action.result = replacesText ? .replace : .copy
@@ -144,6 +144,33 @@ final class DittoTests: XCTestCase {
     XCTAssertNil(installed.shortcut)
     upgraded.actions.removeAll { $0.id == action.id }
     XCTAssertEqual(Settings(preferences: preferences).actions, upgraded.actions)
+  }
+
+  func testScreenAreaActionUpgradePreservesBindingsAndDeletion() throws {
+    let suite = UUID().uuidString
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let area = TextAction.transcribeScreenshot
+    XCTAssertEqual(area.result, .copy)
+    XCTAssertEqual(area.input, .screenArea)
+    var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(TextAction.blank)) as? [String: Any])
+    legacy.removeValue(forKey: "input")
+    legacy["includeScreenshot"] = true
+    var custom = try JSONDecoder().decode(TextAction.self, from: JSONSerialization.data(withJSONObject: legacy))
+    XCTAssertEqual(custom.input, .textAndWindow)
+    custom.shortcut = area.shortcut
+    for result in ActionResult.allCases {
+      custom.result = result
+      XCTAssertTrue(custom.conflicts(with: area))
+      XCTAssertTrue(area.conflicts(with: custom))
+    }
+    preferences.set(try JSONEncoder().encode([custom]), forKey: "actions.v1")
+    let settings = Settings(preferences: preferences)
+    XCTAssertEqual(settings.actions.first, custom)
+    let added = try XCTUnwrap(settings.actions.first { $0.id == area.id })
+    XCTAssertNil(added.shortcut)
+    settings.actions.removeAll { $0.id == area.id }
+    XCTAssertEqual(Settings(preferences: preferences).actions, settings.actions)
   }
 
   func testShortcutToastsDefaultOnAndPersistWhenDisabled() throws {
@@ -231,6 +258,7 @@ final class DittoTests: XCTestCase {
     XCTAssertEqual(Settings(preferences: preferences).actions.first { $0.name == "Translate to English" }?.shortcut, .chord(17, "T"))
     preferences.removePersistentDomain(forName: suite)
 
+    preferences.set(true, forKey: "addedTranscribeScreenshot")
     preferences.set(true, forKey: "addedContinueWriting")
     preferences.set(true, forKey: "addedOpenSession")
     var custom = TextAction.blank
@@ -253,6 +281,7 @@ final class DittoTests: XCTestCase {
     let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     var custom = TextAction.blank
+    preferences.set(true, forKey: "addedTranscribeScreenshot")
     preferences.set(true, forKey: "addedContinueWriting")
     custom.name = "Open in Codex"
     custom.result = .session
@@ -337,6 +366,26 @@ final class DittoTests: XCTestCase {
     XCTAssertEqual(source["media_type"], "image/jpeg")
     XCTAssertEqual(source["data"], image.base64EncodedString())
     XCTAssertTrue((blocks.last?["text"] as? String)?.contains("Sample") == true)
+  }
+
+  func testScreenAreaUsesOnlyTheScreenshotAndKeepsIndentation() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tool = dir.appendingPathComponent("fixture")
+    try """
+      #!/bin/sh
+      cat > "$(dirname "$0")/request"
+      echo '    return 42'
+      """.write(to: tool, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    let result = try await Provider.ollama.generate(instruction: "Copy this code", selection: "",
+      screenshot: .text("return 42"), using: tool)
+    let input = try String(contentsOf: dir.appendingPathComponent("request"), encoding: .utf8)
+    XCTAssertTrue(input.contains("Copy this code"))
+    XCTAssertTrue(input.contains("return 42"))
+    XCTAssertFalse(input.contains("Selected passage:"))
+    XCTAssertEqual(result, "    return 42")
   }
 
   func testSessionLauncherPassesSelectionAsOneLiteralArgument() throws {

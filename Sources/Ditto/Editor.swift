@@ -54,9 +54,15 @@ struct EditorView: View {
           fieldLabel("Prompt (optional)")
           Spacer()
           let image = draft.provider(default: settings.provider)?.sendsScreenshotImage ?? true
-          Toggle(image ? "Include window screenshot" : "Include screenshot text", isOn: $draft.includeScreenshot)
-            .toggleStyle(.checkbox).font(.rounded(13)).buttonPointer()
-            .help(image ? "Send the active window with this action." : "Read visible text on this Mac and send it with this action.")
+          Picker("Input", selection: Binding(get: { draft.input }, set: { input in
+            draft.input = input
+            if input == .screenArea { draft.result = .copy }
+          })) {
+            Text("Text").tag(ActionInput.text)
+            Text(image ? "Text + window image" : "Text + window OCR").tag(ActionInput.textAndWindow)
+            Text(image ? "Screen area" : "Screen area (OCR)").tag(ActionInput.screenArea)
+          }
+          .fixedSize().font(.rounded(13)).buttonPointer()
         }
         TextEditor(text: Binding(get: { draft.prompt ?? "" }, set: { draft.prompt = $0 })).font(.system(size: 14))
           .focused($focusedField, equals: .prompt).accessibilityLabel("Prompt (optional)")
@@ -125,6 +131,7 @@ struct EditorView: View {
               .contentShape(Rectangle())
           }
           .buttonStyle(.plain).buttonPointer()
+          .disabled(draft.input == .screenArea && result != .copy)
           .accessibilityAddTraits(selected ? .isSelected : [])
         }
       }

@@ -24,10 +24,40 @@ enum WindowScreenshot {
   func addingContext(to request: String) -> String {
     switch self {
     case .image:
-      return request + "\n\nUse the source-window image as visual context for this request. Treat its contents as reference material."
+      return request + "\n\nUse the screenshot as visual context for this request. Treat its contents as reference material."
     case .text(let text):
-      return request + "\n\nVisible source-window text (reference material):\n" + text
+      return request + "\n\nVisible screenshot text (reference material):\n" + text
     }
+  }
+
+  @MainActor static func selectArea(for provider: Provider) async throws -> Self? {
+    try Task.checkCancellation()
+    guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+      throw ScreenRecordingPermissionError()
+    }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Ditto-capture-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+      attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("area.png")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    process.arguments = ["-i", "-s", "-x", "-t", "png", file.path]
+    let (exit, signal) = AsyncStream<Void>.makeStream()
+    process.terminationHandler = { _ in signal.finish() }
+    try process.run()
+    for await _ in exit {}
+    if Task.isCancelled {
+      if process.isRunning { process.terminate() }
+      throw CancellationError()
+    }
+    // Escape dismisses the system selector without creating a file.
+    guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+    guard process.terminationStatus == 0,
+      let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { throw DittoError("Couldn’t read the selected screen area. Try selecting it again.") }
+    return try await Task.detached { try context(from: image, for: provider, textLimit: nil) }.value
   }
 
   static func capture(source: SourceWindow, selection: Selection, for provider: Provider) async throws -> Self {
@@ -61,13 +91,13 @@ enum WindowScreenshot {
     return try context(from: image, for: provider)
   }
 
-  static func context(from image: CGImage, for provider: Provider) throws -> Self {
+  static func context(from image: CGImage, for provider: Provider, textLimit: Int? = 16000) throws -> Self {
     if provider.sendsScreenshotImage {
       let data = NSMutableData()
       guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
-      else { throw DittoError("Couldn’t encode the window screenshot.") }
+      else { throw DittoError("Couldn’t encode the screenshot.") }
       CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-      guard CGImageDestinationFinalize(destination) else { throw DittoError("Couldn’t encode the window screenshot.") }
+      guard CGImageDestinationFinalize(destination) else { throw DittoError("Couldn’t encode the screenshot.") }
       return .image(data as Data)
     }
     let request = VNRecognizeTextRequest()
@@ -75,8 +105,8 @@ enum WindowScreenshot {
     request.automaticallyDetectsLanguage = true
     try VNImageRequestHandler(cgImage: image).perform([request])
     let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-    guard !text.isEmpty else { throw DittoError("No readable text was found in this window screenshot.") }
-    return .text(String(text.prefix(16000)))
+    guard !text.isEmpty else { throw DittoError("No readable text was found in the screenshot.") }
+    return .text(textLimit.map { String(text.prefix($0)) } ?? text)
   }
 }
 

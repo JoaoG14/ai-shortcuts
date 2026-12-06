@@ -191,9 +191,11 @@ extension NSRect {
         return true
       }
     }
-    let enabled = settings.onboarded && !NSApp.isActive && !recording
-    let tabActions = settings.actions.filter { $0.shortcut == .doubleTab }
+    let enabled = settings.onboarded && !recording
+    let availableActions = NSApp.isActive ? settings.actions.filter { $0.input == .screenArea } : settings.actions
+    let tabActions = availableActions.filter { $0.shortcut == .doubleTab }
     if doubleTab.handle(e, proxy: proxy, enabled: enabled && !tabActions.isEmpty, capture: { app in
+      if let area = tabActions.first(where: { $0.input == .screenArea }) { return (area, nil) }
       if let action = tabActions.first(where: { $0.result == .insert }), let target = Selection.atCursor(in: app) {
         return (action, target)
       }
@@ -232,10 +234,10 @@ extension NSRect {
       guard
         taps.update(code: e.keyCode, pressed: e.modifierFlags.contains(.control), time: e.timestamp)
       else { return false }
-      found = settings.actions.filter { $0.shortcut == .doubleControl }
+      found = availableActions.filter { $0.shortcut == .doubleControl }
     } else if e.type == .keyDown {
       taps.reset()
-      found = settings.actions.filter { $0.shortcut?.matches(e) == true }
+      found = availableActions.filter { $0.shortcut?.matches(e) == true }
     } else {
       return false
     }
@@ -245,10 +247,51 @@ extension NSRect {
     return e.type == .keyDown
   }
 
+  private func configuredProvider(for action: TextAction) throws -> Provider {
+    guard let provider = action.provider(default: settings.provider) else {
+      throw DittoError("Choose an AI account in Settings.")
+    }
+    guard settings.configured.contains(provider) || settings.provider == provider else {
+      throw DittoError("Reconnect \(provider.rawValue) in Settings to run this action.")
+    }
+    return provider
+  }
+
+  private func runScreenArea(_ action: TextAction) {
+    let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+    request = Task {
+      do {
+        let provider = try configuredProvider(for: action)
+        guard let screenshot = try await WindowScreenshot.selectArea(for: provider) else { return }
+        try Task.checkCancellation()
+        indicator?.show(.working(action.name))
+        let result = try await provider.generate(instruction: action.prompt, selection: "",
+          options: action.generation[provider] ?? .init(), screenshot: screenshot)
+        try Task.checkCancellation()
+        do {
+          try copyResult(result)
+        } catch {
+          showShortcutError(error.localizedDescription, on: screen, recovery: .copy(result))
+          return
+        }
+        completeShortcut("Result copied", on: screen)
+      } catch {
+        if !Task.isCancelled {
+          showShortcutError(error.localizedDescription, on: screen,
+            recovery: error is ScreenRecordingPermissionError ? .screenRecording : nil)
+        }
+      }
+    }
+  }
+
   private func run(_ actions: [TextAction], captured: Selection? = nil) {
     closePanel()
     dismissShortcutToast()
     recovery = nil
+    if let area = actions.first(where: { $0.input == .screenArea }) {
+      runScreenArea(area)
+      return
+    }
     guard let sourceApp = NSWorkspace.shared.frontmostApplication else {
       showShortcutError("Bring the app with your selection to the front.", on: NSScreen.main)
       return
@@ -281,14 +324,9 @@ extension NSRect {
           return
         }
         try Task.checkCancellation()
-        guard let provider = selected.provider(default: settings.provider) else {
-          throw DittoError("Choose an AI account in Settings.")
-        }
-        guard settings.configured.contains(provider) || settings.provider == provider else {
-          throw DittoError("Reconnect \(provider.rawValue) in Settings to run this action.")
-        }
+        let provider = try configuredProvider(for: selected)
         var screenshot: WindowScreenshot?
-        if selected.includeScreenshot {
+        if selected.input == .textAndWindow {
           guard let source = originalSource else { throw DittoError("Bring the window you want to capture to the front.") }
           screenshot = try await WindowScreenshot.capture(source: source, selection: selection, for: provider)
           try Task.checkCancellation()
@@ -300,7 +338,7 @@ extension NSRect {
           return
         }
         guard let source = SourceWindow.frontmost(in: selection.pid),
-          !selected.includeScreenshot || source.number == originalSource?.number else {
+          selected.input != .textAndWindow || source.number == originalSource?.number else {
           throw DittoError("Bring the window with your selected text to the front and try again.")
         }
         sourceWindow = source

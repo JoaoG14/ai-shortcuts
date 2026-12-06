@@ -103,6 +103,10 @@ enum ActionTint: Int, CaseIterable {
   }
 }
 
+enum ActionInput: String, Codable {
+  case text, textAndWindow, screenArea
+}
+
 struct TextAction: Identifiable, Codable, Equatable {
   var id = UUID()
   var name: String
@@ -111,11 +115,12 @@ struct TextAction: Identifiable, Codable, Equatable {
   var tint: Int
   var shortcut: BindingKey?
   var result: ActionResult = .replace
-  var includeScreenshot = false
+  var input: ActionInput = .text
   var preferredProvider: Provider?
 
   func conflicts(with other: Self) -> Bool {
     guard id != other.id, let shortcut, other.shortcut == shortcut else { return false }
+    if input == .screenArea || other.input == .screenArea { return true }
     return (result == .insert) == (other.result == .insert)
   }
 
@@ -137,6 +142,14 @@ struct TextAction: Identifiable, Codable, Equatable {
     name: "Translate to English",
     prompt: "Translate the selected text into English. Preserve its meaning, tone, and formatting. Leave text that is already in English unchanged.",
     icon: "globe", tint: 0, shortcut: .chord(17, "T"))
+
+  static let transcribeScreenshot = Self(
+    id: UUID(uuidString: "718AF23A-45BF-41A4-A563-72858F22F87D")!,
+    name: "Transcribe screenshot",
+    prompt: "Transcribe the visible text exactly in reading order. Preserve the original language, spelling, line breaks, and indentation. Return only the transcription.",
+    icon: "viewfinder", tint: 7, shortcut: .init(code: 21,
+      modifiers: NSEvent.ModifierFlags([.option, .shift]).rawValue, label: "⌥ ⇧ 4"),
+    result: .copy, input: .screenArea)
 
   static let continueWriting = Self(
     id: UUID(uuidString: "DCEF54D5-5A92-46B3-84DF-D52B30C7FF51")!,
@@ -167,7 +180,7 @@ struct TextAction: Identifiable, Codable, Equatable {
       name: "Take action",
       prompt: "Carry out the writing task described in the selection. Return a useful draft.",
       icon: "bolt.fill", tint: 4, shortcut: .chord(0, "A")),
-    translateToEnglish, openSession, continueWriting,
+    translateToEnglish, openSession, continueWriting, transcribeScreenshot,
   ]
 }
 
@@ -181,7 +194,7 @@ extension TextAction {
     tint = try values.decode(Int.self, forKey: .tint)
     shortcut = try values.decodeIfPresent(BindingKey.self, forKey: .shortcut)
     generation = try values.decodeIfPresent([Provider: GenerationOptions].self, forKey: .generation) ?? [:]
-    enum LegacyKey: String, CodingKey { case replacesText, output, sessionProvider }
+    enum LegacyKey: String, CodingKey { case replacesText, output, sessionProvider, includeScreenshot }
     let legacy = try decoder.container(keyedBy: LegacyKey.self)
     if let saved = try values.decodeIfPresent(ActionResult.self, forKey: .result) {
       result = saved
@@ -190,7 +203,8 @@ extension TextAction {
         ?? (legacy.decodeIfPresent(String.self, forKey: .output) != "Todoist task")
       result = replace ? .replace : .copy
     }
-    includeScreenshot = try values.decodeIfPresent(Bool.self, forKey: .includeScreenshot) ?? false
+    input = try values.decodeIfPresent(ActionInput.self, forKey: .input)
+      ?? (legacy.decodeIfPresent(Bool.self, forKey: .includeScreenshot) == true ? .textAndWindow : .text)
     preferredProvider = try values.decodeIfPresent(Provider.self, forKey: .preferredProvider)
     if preferredProvider == nil && result == .session {
       preferredProvider = try legacy.decodeIfPresent(Provider.self, forKey: .sessionProvider)
@@ -232,7 +246,8 @@ final class Settings: ObservableObject {
       } ?? TextAction.defaults
     let additions = [(TextAction.translateToEnglish, "addedTranslateToEnglish"),
                      (TextAction.openSession, "addedOpenSession"),
-                     (TextAction.continueWriting, "addedContinueWriting")]
+                     (TextAction.continueWriting, "addedContinueWriting"),
+                     (TextAction.transcribeScreenshot, "addedTranscribeScreenshot")]
     for (action, key) in additions where !preferences.bool(forKey: key) {
       let alreadyAdded = savedActions.contains { existing in
         existing.id == action.id || (action.id == TextAction.translateToEnglish.id

@@ -238,7 +238,19 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       throw DittoError("Install \(tool) and sign in through Settings.")
     }
     let prompt = instruction?.nonBlank
-    let request = prompt.map { "Editing instruction: \($0)\n\nSelected passage:\n\(selection)" } ?? selection
+    let screenshotOnly = selection.isEmpty && screenshot != nil
+    let request: String
+    let editCommand: String
+    if screenshotOnly {
+      request = prompt ?? "Transcribe the visible text exactly."
+      editCommand = "Follow the supplied screenshot instruction."
+    } else if let prompt {
+      request = "Editing instruction: \(prompt)\n\nSelected passage:\n\(selection)"
+      editCommand = "Edit the supplied passage."
+    } else {
+      request = selection
+      editCommand = "Respond to the supplied text."
+    }
     let contextualRequest = screenshot?.addingContext(to: request) ?? request
     let input = """
       You are AI Shortcuts, a text editor. Return only the requested text without commentary.
@@ -288,7 +300,6 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
     process.standardError = stderr
     let modelArguments = try modelArguments(for: options, in: dir)
 
-    let editCommand = prompt == nil ? "Respond to the supplied text." : "Edit the supplied passage."
     let filePrompt = image == nil ? editCommand : editCommand + " Use @" + WindowScreenshot.filename + " as visual context."
     switch self {
     case .chatGPT:
@@ -342,8 +353,9 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
         "\(rawValue) could not finish (exit \(process.terminationStatus)). Check \(tool) sign-in, version and usage limits in Terminal."
       )
     }
+    let trimming: CharacterSet = screenshotOnly ? .newlines : .whitespacesAndNewlines
     let output = try String(contentsOf: self == .chatGPT ? final : out, encoding: .utf8)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .trimmingCharacters(in: trimming)
     let reply: String
     if self == .claude, image != nil {
       struct Event: Decodable { var type: String; var result: String?; var is_error: Bool? }
@@ -353,11 +365,11 @@ enum Provider: String, CaseIterable, Codable, Identifiable {
       guard let event, event.is_error != true, let text = event.result else {
         throw DittoError("Claude couldn’t complete the image request.")
       }
-      reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      reply = text.trimmingCharacters(in: trimming)
     } else {
       reply = output
     }
-    guard !reply.isEmpty else { throw DittoError("\(rawValue) returned an empty response.") }
+    guard reply.nonBlank != nil else { throw DittoError("\(rawValue) returned an empty response.") }
     return reply
   }
 
