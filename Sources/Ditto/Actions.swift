@@ -58,7 +58,11 @@ struct GenerationOptions: Codable, Equatable {
 }
 
 enum ActionResult: String, CaseIterable, Codable {
-  case replace, copy, insert, session
+  case replace, copy, insert, session, computerUse
+
+  static func available(computerUseReady: Bool) -> [Self] {
+    allCases.filter { computerUseReady || $0 != .computerUse }
+  }
 
   var label: String {
     switch self {
@@ -66,6 +70,7 @@ enum ActionResult: String, CaseIterable, Codable {
     case .insert: "Insert at cursor"
     case .copy: "Copy result"
     case .session: "Open session"
+    case .computerUse: "Computer use"
     }
   }
 
@@ -75,6 +80,7 @@ enum ActionResult: String, CaseIterable, Codable {
     case .insert: "text.cursor"
     case .copy: "doc.on.doc"
     case .session: "terminal"
+    case .computerUse: "cursorarrow.click"
     }
   }
 }
@@ -118,9 +124,11 @@ struct TextAction: Identifiable, Codable, Equatable {
   var input: ActionInput = .text
   var preferredProvider: Provider?
 
+  var needsSelectionContext: Bool { input != .screenArea && result != .computerUse }
+
   func conflicts(with other: Self) -> Bool {
     guard id != other.id, let shortcut, other.shortcut == shortcut else { return false }
-    if input == .screenArea || other.input == .screenArea { return true }
+    if !needsSelectionContext || !other.needsSelectionContext { return true }
     return (result == .insert) == (other.result == .insert)
   }
 
@@ -196,7 +204,12 @@ extension TextAction {
     generation = try values.decodeIfPresent([Provider: GenerationOptions].self, forKey: .generation) ?? [:]
     enum LegacyKey: String, CodingKey { case replacesText, output, sessionProvider, includeScreenshot }
     let legacy = try decoder.container(keyedBy: LegacyKey.self)
-    if let saved = try values.decodeIfPresent(ActionResult.self, forKey: .result) {
+    if try values.decodeIfPresent(String.self, forKey: .result) == "fillForm" {
+      result = .computerUse
+      if let details = prompt {
+        prompt = "Fill in empty fields on this form with the details below. Skip unknown fields. Do not submit.\n\n" + details
+      }
+    } else if let saved = try values.decodeIfPresent(ActionResult.self, forKey: .result) {
       result = saved
     } else {
       let replace = try legacy.decodeIfPresent(Bool.self, forKey: .replacesText)

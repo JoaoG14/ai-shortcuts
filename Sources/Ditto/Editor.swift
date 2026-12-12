@@ -3,6 +3,7 @@ import SwiftUI
 struct EditorView: View {
   @EnvironmentObject var settings: Settings
   @EnvironmentObject var app: AppController
+  @EnvironmentObject var computerUse: ComputerUseSetup
   @Binding var draft: TextAction
   let onClose: () -> Void
   @State private var monitor: Any?
@@ -51,21 +52,23 @@ struct EditorView: View {
 
       VStack(alignment: .leading, spacing: 7) {
         HStack {
-          fieldLabel("Prompt (optional)")
-          Spacer()
-          let image = draft.provider(default: settings.provider)?.sendsScreenshotImage ?? true
-          Picker("Input", selection: Binding(get: { draft.input }, set: { input in
-            draft.input = input
-            if input == .screenArea { draft.result = .copy }
-          })) {
-            Text("Text").tag(ActionInput.text)
-            Text(image ? "Text + window image" : "Text + window OCR").tag(ActionInput.textAndWindow)
-            Text(image ? "Screen area" : "Screen area (OCR)").tag(ActionInput.screenArea)
+          fieldLabel(draft.result == .computerUse ? "Prompt" : "Prompt (optional)")
+          if draft.result != .computerUse {
+            Spacer()
+            let image = draft.provider(default: settings.provider)?.sendsScreenshotImage ?? true
+            Picker("Input", selection: Binding(get: { draft.input }, set: { input in
+              draft.input = input
+              if input == .screenArea { draft.result = .copy }
+            })) {
+              Text("Text").tag(ActionInput.text)
+              Text(image ? "Text + window image" : "Text + window OCR").tag(ActionInput.textAndWindow)
+              Text(image ? "Screen area" : "Screen area (OCR)").tag(ActionInput.screenArea)
+            }
+            .fixedSize().font(.rounded(13)).buttonPointer()
           }
-          .fixedSize().font(.rounded(13)).buttonPointer()
         }
         TextEditor(text: Binding(get: { draft.prompt ?? "" }, set: { draft.prompt = $0 })).font(.system(size: 14))
-          .focused($focusedField, equals: .prompt).accessibilityLabel("Prompt (optional)")
+          .focused($focusedField, equals: .prompt).accessibilityLabel(draft.result == .computerUse ? "Prompt" : "Prompt (optional)")
           .scrollIndicators(.never).scrollContentBackground(.hidden).padding(9)
           .background(fieldBackground(active: focusedField == .prompt))
       }
@@ -113,25 +116,34 @@ struct EditorView: View {
     VStack(alignment: .leading, spacing: 7) {
       fieldLabel("Result")
       HStack(spacing: 0) {
-        ForEach(ActionResult.allCases, id: \.self) { result in
+        ForEach(ActionResult.available(computerUseReady: computerUse.ready || draft.result == .computerUse), id: \.self) { result in
           let selected = draft.result == result
           Button {
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { draft.result = result }
-          } label: {
-            Label(result.label, systemImage: result.symbol)
-              .font(.rounded(13, selected ? .bold : .semibold))
-              .foregroundStyle(selected ? Color.primary : .secondary)
-              .frame(maxWidth: .infinity).frame(height: 31)
-              .background {
-                if selected {
-                  RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
-                    .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
-                }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) {
+              draft.result = result
+              if result == .computerUse {
+                draft.input = .text
+                if draft.icon == TextAction.blank.icon { draft.icon = result.symbol }
               }
-              .contentShape(Rectangle())
+            }
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: result.symbol)
+              Text(result.label).lineLimit(1)
+            }
+            .font(.rounded(13, selected ? .bold : .semibold))
+            .foregroundStyle(selected ? Color.primary : .secondary)
+            .frame(maxWidth: .infinity).frame(height: 31)
+            .background {
+              if selected {
+                RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
+                  .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+              }
+            }
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain).buttonPointer()
-          .disabled(draft.input == .screenArea && result != .copy)
+          .disabled(draft.input == .screenArea && result != .copy && result != .computerUse)
           .accessibilityAddTraits(selected ? .isSelected : [])
         }
       }

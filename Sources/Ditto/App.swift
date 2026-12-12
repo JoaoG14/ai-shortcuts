@@ -43,6 +43,8 @@ extension NSRect {
 
 @MainActor final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
   let settings = Settings()
+  private let computerUse = ComputerUseSetup()
+  private lazy var stopItem = NSMenuItem(title: "Stop Computer use", action: #selector(stopComputerUse), keyEquivalent: "")
   private let listener = KeyListener()
   private var taps = ControlTaps()
   private let doubleTab = DoubleTab()
@@ -97,12 +99,15 @@ extension NSRect {
     item.menu = NSMenu()
     item.menu?.addItem(withTitle: "Open AI Shortcuts", action: #selector(showWindow), keyEquivalent: "")
       .target = self
+    stopItem.target = self
+    stopItem.isHidden = true
+    item.menu?.addItem(stopItem)
     recoveryItem.target = self
     recoveryItem.isHidden = true
     item.menu?.addItem(recoveryItem)
     item.menu?.addItem(
       withTitle: "Quit AI Shortcuts", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    let root = RootView().environmentObject(self).environmentObject(settings)
+    let root = RootView().environmentObject(self).environmentObject(settings).environmentObject(computerUse)
     window = DittoWindow(
       contentRect: NSRect(origin: .zero, size: RootView.windowSize),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
@@ -139,6 +144,13 @@ extension NSRect {
     if target != nil { refreshPanel() }
     // The user can grant access in System Settings, then go straight to their text editor.
     if !listener.isListening { refreshAccessibility() }
+    // Let Chromium populate its accessibility tree before the first Tab reaches the event tap.
+    if accessibilityAllowed, let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+      app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+      let application = AXUIElementCreateApplication(app.processIdentifier)
+      AXUIElementSetMessagingTimeout(application, 0.1)
+      Selection.requestCharacterPositions(in: application)
+    }
   }
   func refreshAccessibility() {
     let allowed = AXIsProcessTrusted()
@@ -192,10 +204,14 @@ extension NSRect {
       }
     }
     let enabled = settings.onboarded && !recording
-    let availableActions = NSApp.isActive ? settings.actions.filter { $0.input == .screenArea } : settings.actions
+    let availableActions = settings.actions.filter {
+      (!NSApp.isActive || $0.input == .screenArea) && ($0.result != .computerUse || computerUse.ready)
+    }
     let tabActions = availableActions.filter { $0.shortcut == .doubleTab }
     if doubleTab.handle(e, proxy: proxy, enabled: enabled && !tabActions.isEmpty, capture: { app in
-      if let area = tabActions.first(where: { $0.input == .screenArea }) { return (area, nil) }
+      if let action = tabActions.first(where: { !$0.needsSelectionContext }) {
+        return (action, nil)
+      }
       if let action = tabActions.first(where: { $0.result == .insert }), let target = Selection.atCursor(in: app) {
         return (action, target)
       }
@@ -208,6 +224,12 @@ extension NSRect {
       run([action], captured: target)
     }) { return true }
     if e.type == .keyUp { return false }
+    if e.type == .keyDown, e.keyCode == 53, !stopItem.isHidden, NSApp.modalWindow == nil,
+      e.modifierFlags.intersection(BindingKey.mask).isEmpty {
+      stopComputerUse()
+      swallowed.insert(e.keyCode)
+      return true
+    }
     if e.type == .keyDown, e.keyCode == 53, panel?.isVisible == true,
       e.modifierFlags.intersection(BindingKey.mask).isEmpty {
       if let target, currentSource(for: target) == nil { return false }
@@ -284,6 +306,47 @@ extension NSRect {
     }
   }
 
+  @objc func stopComputerUse() {
+    if !stopItem.isHidden { closePanel() }
+  }
+
+  private func runComputerUse(_ action: TextAction, in app: NSRunningApplication, source: SourceWindow?, on screen: NSScreen?) {
+    guard computerUse.ready else { return }
+    guard let source, let prompt = action.prompt?.nonBlank else {
+      showShortcutError("Choose a window and add a prompt for Computer use.", on: screen)
+      return
+    }
+    stopItem.isHidden = false
+    indicator?.show(.working(action.name))
+    request = Task {
+      do {
+        let provider = try configuredProvider(for: action)
+        let executable = try await computerUse.executable()
+        let driver = CuaDriver(executable: executable, pid: app.processIdentifier,
+          window: source.number, bundleID: app.bundleIdentifier)
+        let result = try await ComputerUse.run(driver: driver, task: prompt) { request in
+          try await provider.generate(instruction: nil, selection: request,
+            options: action.generation[provider] ?? .init())
+        } approve: { question in
+          guard !Task.isCancelled, !app.isTerminated, source.exists else { return false }
+          let alert = NSAlert()
+          alert.messageText = question
+          alert.informativeText = "\(action.name) • \(app.localizedName ?? "Computer use")"
+          alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+          alert.addButton(withTitle: "Allow")
+          NSApp.activate(ignoringOtherApps: true)
+          return alert.runModal() == .alertSecondButtonReturn
+        }
+        try Task.checkCancellation()
+        completeShortcut(result, on: screen)
+      } catch {
+        guard !Task.isCancelled else { return }
+        if error is CancellationError { closePanel() }
+        else { showShortcutError(error.localizedDescription, on: screen) }
+      }
+    }
+  }
+
   private func run(_ actions: [TextAction], captured: Selection? = nil) {
     closePanel()
     dismissShortcutToast()
@@ -300,6 +363,10 @@ extension NSRect {
     let screen = originalSource.flatMap { source in
       NSScreen.screens.first { $0.frame.contains(NSPoint(x: source.frame.midX, y: source.frame.midY)) }
     } ?? NSScreen.main
+    if let action = actions.first(where: { $0.result == .computerUse }) {
+      runComputerUse(action, in: sourceApp, source: originalSource, on: screen)
+      return
+    }
     let insertionAction = actions.first { $0.result == .insert }
     let selectionAction = actions.first { $0.result != .insert }
     request = Task {
@@ -395,13 +462,14 @@ extension NSRect {
   }
 
   private func closePanel() {
+    stopItem.isHidden = true
     awaitingInsertion = false
     indicator?.show(.idle)
+    request?.cancel()
+    request = nil
     panelTimer?.invalidate()
     panelTimer = nil
     sourceWindow = nil
-    request?.cancel()
-    request = nil
     panel?.orderOut(nil)
     panel = nil
     target = nil

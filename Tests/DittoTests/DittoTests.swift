@@ -224,7 +224,8 @@ final class DittoTests: XCTestCase {
       for secondResult in ActionResult.allCases {
         first.result = firstResult
         second.result = secondResult
-        XCTAssertEqual(first.conflicts(with: second), (firstResult == .insert) == (secondResult == .insert))
+        let exclusive = firstResult == .computerUse || secondResult == .computerUse
+        XCTAssertEqual(first.conflicts(with: second), exclusive || (firstResult == .insert) == (secondResult == .insert))
       }
     }
     XCTAssertFalse(first.conflicts(with: first))

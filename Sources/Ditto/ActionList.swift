@@ -45,6 +45,7 @@ struct ActionList: View {
   private static let stride = rowHeight + 1
   private static let space = "ActionList"
 
+  @EnvironmentObject var computerUse: ComputerUseSetup
   @Binding var actions: [TextAction]
   var provider: Provider?
   var open: (TextAction) -> Void
@@ -91,7 +92,9 @@ struct ActionList: View {
         Text(action.displayName(default: provider)).font(.rounded(16))
         Spacer()
         HStack(spacing: 21) {
-          if let shortcut = action.shortcut { ShortcutKeycaps(shortcut: shortcut) }
+          if action.result == .computerUse && !computerUse.ready {
+            Text("Computer use off").font(.rounded(13)).foregroundStyle(.secondary)
+          } else if let shortcut = action.shortcut { ShortcutKeycaps(shortcut: shortcut) }
           else { Text("Set shortcut").font(.caption).foregroundStyle(.secondary) }
           Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
             .frame(width: 13)

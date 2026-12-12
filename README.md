@@ -41,6 +41,16 @@ Close the window with **⌘W** or **Close Window** in the Dock menu. Shortcuts k
 
 Your actions stay on your Mac. When you trigger a shortcut, the selected text (or nearby paragraph text for insertion) and prompt go to your chosen provider through its CLI.
 
+## Computer use (beta)
+
+Turn on **Settings → Computer use** and choose **Install** to download [Cua Driver](https://github.com/trycua/cua) (69 MB). AI Shortcuts verifies the download and installs it privately under `~/Library/Application Support/AI Shortcuts/CuaDriver/`. The beta starts off. Other shortcuts use no driver.
+
+Choose **New action → Computer use**, describe the task, and record a shortcut. For example, “Fill the empty fields using my studio name Example Studio and city São Paulo. Leave the rest blank.” Press the shortcut in the target window. You can switch apps while it works. Keep the original tab open. Press **Esc** or choose **Stop Computer use** in the menu bar to cancel.
+
+AI Shortcuts sends the prompt and accessible text and controls from that window to your chosen provider. It skips recognized secure fields and requests no screenshot. Use it only in windows you're comfortable sharing. Computer use can write to text fields, scroll, and click named controls with your approval. It stops if it cannot verify a write. Custom controls and some web editors may be unsupported.
+
+Turning the beta off stops the current task and pauses saved Computer use shortcuts. The private driver stays installed for next time.
+
 <details>
 <summary>Development</summary>
 

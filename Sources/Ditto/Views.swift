@@ -276,6 +276,10 @@ struct RootView: View {
       feedback = ToastMessage(text: "Enter a name for this action.", isError: true)
       return
     }
+    if draft.result == .computerUse, draft.prompt?.nonBlank == nil {
+      feedback = ToastMessage(text: "Describe what to do in the window.", isError: true)
+      return
+    }
     if let shortcut = draft.shortcut, let other = settings.actions.first(where: draft.conflicts(with:)) {
       let name = other.displayName(default: settings.provider)
       feedback = ToastMessage(text: "\(shortcut.label) is already assigned to “\(name)”. Choose another shortcut.", isError: true)
@@ -326,6 +330,7 @@ struct RootView: View {
                 .onChange(of: settings.showShortcutToasts) { _, enabled in
                   if !enabled { app.dismissShortcutToast() }
                 }
+              ComputerUseSettings().padding(.top, 18)
               Text("Permissions").font(.rounded(15)).foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader).padding(.top, 24)
               Button {

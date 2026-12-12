@@ -83,8 +83,8 @@ struct Selection {
   }
 
   static func requestCharacterPositions(in application: AXUIElement) {
-    // Electron loads character positions asynchronously when an accessibility client requests them.
-    if attribute(application, "AXManualAccessibility") as? Bool == false {
+    // Chromium can accept this write even when reading the attribute is unsupported.
+    if attribute(application, "AXManualAccessibility") as? Bool != true {
       AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
   }
