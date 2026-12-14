@@ -2,6 +2,8 @@
 
 # AI Shortcuts
 
+**English** · [Português (Brasil)](README.pt-BR.md)
+
 Select text in a Mac app and double-tap **left Control**. AI Shortcuts polishes the selection and puts it back where you were typing.
 
 <img src="docs/images/actions.png" width="560" alt="AI Shortcuts’ Actions window showing Polish, Fix spelling, Expand, Simplify, and Take action with their keyboard shortcuts.">
